@@ -48,7 +48,7 @@ BINARIES = {
     "puggles-cuda": os.path.join(HERE, "..", "puggles-cuda/target/release/examples/bench_cuda"),
 }
 PY_LIBS = ["puggles-py", "puggles-py-batch", "puggles-py-numba", "puggles-py-cfunc", "puggles-py-torch",
-           "puggles-py-jax", "pymoo", "pymoo-numba", "platypus", "deap"]
+           "puggles-py-gpu", "puggles-py-jax", "pymoo", "pymoo-numba", "platypus", "deap"]
 SINGLE_ONLY = {"genevo", "ga"}
 TIMEOUT_S = 900
 NAMES = {
@@ -59,7 +59,7 @@ NAMES = {
     "puggles-py": "puggles (py)", "puggles-py-batch": "puggles (py, batch)",
     "puggles-py-numba": "puggles (py, numba batch)", "pymoo-numba": "pymoo (numba)",
     "puggles-py-cfunc": "puggles (py, numba cfunc, 8 threads)", "puggles-py-torch": "puggles (py, torch batch)",
-    "puggles-py-jax": "puggles (py, jax jit+vmap)",
+    "puggles-py-jax": "puggles (py, jax jit+vmap)", "puggles-py-gpu": "puggles (py, GPU map-reduce)",
     "pymoo": "pymoo", "platypus": "platypus", "deap": "DEAP",
 }
 
@@ -230,6 +230,85 @@ def cfunc_objective(multi):
     return {"objective_cfunc": f, "cfunc_data": R}
 
 
+def gpu_problem_kwargs():
+    """Python → GPU: the same map-reduce WGSL kernel as native puggles-gpu, handed to GpuProblem
+    with the dataset as `data=`. The population never crosses back into Python; only
+    `finish(sums)` (one call per solution per generation) does."""
+    q, T = N // 4, len(R)
+    wsum = " + ".join(f"dot(w{k}, vec4<f32>(1.0))" for k in range(q))
+    load_w = "\n".join(f"var w{k} = vec4<f32>(solutions[b+{4*k}u], solutions[b+{4*k+1}u], solutions[b+{4*k+2}u], solutions[b+{4*k+3}u]);" for k in range(q))
+    norm = "\n".join(f"w{k} = select(vec4<f32>(1.0 / {N}.0), w{k} / total, total > 1e-12);" for k in range(q))
+    dot = " + ".join(f"dot(w{k}, tile[r * {q}u + {k}u])" for k in range(q))
+    shader = f"""
+@group(0) @binding(0) var<storage, read> solutions: array<f32>;
+@group(0) @binding(1) var<storage, read_write> objectives: array<f32>;
+struct Params {{ solution_length: u32, num_objectives: u32, pop_size: u32 }};
+@group(0) @binding(2) var<uniform> params: Params;
+@group(0) @binding(3) var<storage, read> data: array<vec4<f32>>;
+const T: u32 = {T}u; const WG: u32 = 128u; const TILE: u32 = 64u;
+var<workgroup> tile: array<vec4<f32>, {64 * q}>;
+@compute @workgroup_size(128)
+fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>,
+        @builtin(local_invocation_index) lid: u32) {{
+    let pop = params.pop_size;
+    let per = (T + nwg.x - 1u) / nwg.x;
+    let lo = min(wid.x * per, T);
+    let hi = min(lo + per, T);
+    for (var pg: u32 = 0u; pg < pop; pg = pg + WG) {{
+        let p = pg + lid;
+        let live = p < pop;
+        let b = min(p, pop - 1u) * {N}u;
+        {load_w}
+        let total = {wsum};
+        {norm}
+        var s: f32 = 0.0;
+        var s2: f32 = 0.0;
+        for (var t0: u32 = lo; t0 < hi; t0 = t0 + TILE) {{
+            let rows = min(TILE, hi - t0);
+            for (var j: u32 = lid; j < rows * {q}u; j = j + WG) {{ tile[j] = data[t0 * {q}u + j]; }}
+            workgroupBarrier();
+            var ts: f32 = 0.0;
+            var ts2: f32 = 0.0;
+            for (var r: u32 = 0u; r < rows; r = r + 1u) {{
+                let x = {dot};
+                ts = ts + x;
+                ts2 = ts2 + x * x;
+            }}
+            s = s + ts;
+            s2 = s2 + ts2;
+            workgroupBarrier();
+        }}
+        if (live) {{
+            let o = (wid.x * pop + p) * 2u;
+            objectives[o] = s;
+            objectives[o + 1u] = s2;
+        }}
+    }}
+}}
+"""
+    return shader, min(max(-(-T // 1024), 1), 256)
+
+
+def run_puggles_py_gpu(multi, nfe, seed):
+    global EVALS
+    import puggles as rp
+    shader, blocks = gpu_problem_kwargs()
+    T = len(R)
+
+    def fin(sums):
+        m = sums[0] / T
+        v = max(sums[1] / T - m * m, 0.0)
+        return [v, -m] if multi else [-(m / v ** 0.5) if v > 0 else 0.0]
+
+    p = rp.GpuProblem(N, 2 if multi else 1, [rp.Real(0.0, 1.0)] * N, shader,
+                      direction=[-1, -1] if multi else [-1],
+                      data=R, partial_blocks=blocks, partials_per_solution=2, finish=fin)
+    ga = rp.NSGAII(p, population_size=POP, execution_mode="gpu", seed=seed)
+    ga.run(nfe)
+    EVALS = ga.nfe
+    return [list(s.objectives) for s in ga.get_archive()]
+
+
 def torch_batch(multi):
     """Batch objective on the Apple GPU via PyTorch MPS (f32: MPS has no f64). Row chunks keep
     the (chunk × P) intermediate small; the per-solution sums come back once per generation."""
@@ -364,6 +443,7 @@ def worker(lib, path, mode, nfe, seed):
         "puggles-py-cfunc": lambda: run_puggles_py(multi, nfe, seed, True, kw, mode="multithreaded"),
         "puggles-py-torch": lambda: run_puggles_py(multi, nfe, seed, True, torch_batch(multi)),
         "puggles-py-jax": lambda: run_puggles_py(multi, nfe, seed, True, kw),
+        "puggles-py-gpu": lambda: run_puggles_py_gpu(multi, nfe, seed),
         "pymoo": lambda: run_pymoo(multi, nfe, seed),
         "pymoo-numba": lambda: run_pymoo(multi, nfe, seed),
         "platypus": lambda: run_platypus(multi, nfe, seed),
