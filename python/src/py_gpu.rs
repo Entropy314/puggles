@@ -86,6 +86,16 @@ impl PyGpuProblem {
     ///                  Bindings: @binding(0) solutions (read), @binding(1) objectives (read_write),
     ///                            @binding(2) Params uniform { solution_length, num_objectives, pop_size }.
     ///     direction: Optional list of -1 (minimize) or 1 (maximize) per objective.
+    ///     data: Optional float array bound read-only at `@binding(3)` (converted to float32), so
+    ///           a shader can scan a dataset instead of baking it into the source.
+    ///     partial_blocks: Switches on map-reduce mode: the shader is dispatched as this many
+    ///           workgroups, each owning a block of `data` rows and writing
+    ///           `partials_per_solution` partial sums per solution at
+    ///           `objectives[(block * pop + solution) * partials_per_solution + j]`. The dataset is
+    ///           then read once per generation instead of once per solution.
+    ///     partials_per_solution: Partial sums per solution per block (map-reduce mode).
+    ///     finish: `finish(sums: list[float]) -> list[float]` turns one solution's summed partials
+    ///           into its objectives (called once per solution per generation).
     #[new]
     #[pyo3(signature = (
         solution_length,
@@ -93,6 +103,10 @@ impl PyGpuProblem {
         solution_data_types,
         shader_wgsl,
         direction = None,
+        data = None,
+        partial_blocks = None,
+        partials_per_solution = 1,
+        finish = None,
     ))]
     fn new(
         py: Python<'_>,
@@ -101,15 +115,47 @@ impl PyGpuProblem {
         solution_data_types: Vec<Py<PyAny>>,
         shader_wgsl: &str,
         direction: Option<Vec<i8>>,
+        data: Option<Bound<'_, PyAny>>,
+        partial_blocks: Option<u32>,
+        partials_per_solution: usize,
+        finish: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
         let data_types = parse_data_types(py, solution_data_types)?;
+        if partial_blocks.is_some() != finish.is_some() {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "partial_blocks and finish go together (map-reduce mode needs both)",
+            ));
+        }
 
         // Initialise the wgpu evaluator (blocks on async GPU initialisation)
-        let evaluator = Arc::new(GpuEvaluator::new_blocking(
+        // NumPy -> contiguous float32 (a no-op copy-wise when it already is), then read in place.
+        let data32 = match &data {
+            Some(d) => Some(
+                py.import("numpy")?
+                    .getattr("ascontiguousarray")?
+                    .call1((d, "float32"))?
+                    .call_method0("ravel")?
+                    .extract::<numpy::PyReadonlyArray1<f32>>()?,
+            ),
+            None => None,
+        };
+        let mut gpu = GpuEvaluator::new_blocking_with_data(
             shader_wgsl,
             solution_length,
             number_of_objectives,
-        ));
+            data32.as_ref().map_or(&[][..], |a| a.as_slice().expect("contiguous")),
+        );
+        if let (Some(blocks), Some(finish)) = (partial_blocks, finish) {
+            gpu = gpu.with_partials(blocks, partials_per_solution, move |sums| {
+                Python::attach(|py| {
+                    finish
+                        .call1(py, (sums.to_vec(),))
+                        .and_then(|r| r.extract::<Vec<f64>>(py))
+                        .expect("finish(sums) must return a list of floats")
+                })
+            });
+        }
+        let evaluator = Arc::new(gpu);
         set_active_gpu_evaluator(Arc::clone(&evaluator));
 
         // Placeholder single-eval function — never called; GPU uses the batch trampoline.

@@ -69,7 +69,7 @@ class GpuProblem:
       @binding(0)  var<storage, read>        solutions  : array<f32>  # flat input
       @binding(1)  var<storage, read_write>  objectives : array<f32>  # flat output
       @binding(2)  var<uniform>              params     : Params       # { solution_length, num_objectives, pop_size }
-      @binding(3)  var<storage, read>        data       : array<f32>  # optional auxiliary data (empty from Python)
+      @binding(3)  var<storage, read>        data       : array<f32>  # optional data= array (float32)
 
     Each invocation (global_invocation_id.x) processes one solution.
     """
@@ -84,7 +84,18 @@ class GpuProblem:
         solution_data_types: List[Union[Real, Integer, BitBinary]],
         shader_wgsl: str,
         direction: Optional[List[int]] = None,
-    ) -> None: ...
+        data: Optional[Any] = None,
+        partial_blocks: Optional[int] = None,
+        partials_per_solution: int = 1,
+        finish: Optional[Callable[[List[float]], List[float]]] = None,
+    ) -> None:
+        """``data``: array bound at @binding(3). ``partial_blocks`` + ``finish`` switch on
+        map-reduce mode: ``partial_blocks`` workgroups each scan a block of ``data`` and write
+        ``partials_per_solution`` sums per solution at
+        ``objectives[(block * pop + solution) * partials_per_solution + j]``; ``finish(sums)``
+        turns one solution's summed partials into its objectives. The dataset is read once per
+        generation instead of once per solution."""
+        ...
 
 class NSGAII:
     nfe: int
@@ -251,4 +262,9 @@ def run_island_model(
     Requires a native Rust objective (create_benchmark_problem). A Python callable is
     rejected because the GIL would serialize the islands.
     """
+    ...
+
+def jit(objective: Callable[[Any], Any]) -> Any:
+    """Compile ``objective(x: ndarray) -> tuple/array of floats`` with Numba into a GIL-free
+    ``objective_cfunc`` (needs numba). Use as ``Problem(..., objective_cfunc=jit(f))``."""
     ...

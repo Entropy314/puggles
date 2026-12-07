@@ -190,3 +190,58 @@ def test_cfunc_objective_runs_gil_free_and_rejects_bad_signatures():
 
     with pytest.raises(TypeError):
         pg.Problem(6, 1, [pg.Real(0.0, 1.0)] * 6, objective_cfunc=wrong)
+
+
+def test_jit_compiles_a_python_objective_gil_free():
+    pytest.importorskip("numba")
+
+    def zdt1(x):
+        g = 1.0 + 9.0 / (len(x) - 1) * x[1:].sum()
+        return x[0], g * (1.0 - (x[0] / g) ** 0.5)
+
+    fronts = []
+    for kw in ({"objective_function": lambda x: list(zdt1(__import__("numpy").array(x)))},
+               {"objective_cfunc": pg.jit(zdt1)}):
+        p = pg.Problem(6, 2, [pg.Real(0.0, 1.0)] * 6, direction=[-1, -1], **kw)
+        ga = pg.NSGAII(p, population_size=24, seed=4)
+        ga.run(1_500)
+        fronts.append(sorted(tuple(round(v, 9) for v in s.objectives) for s in ga.get_archive()))
+    assert fronts[0] == fronts[1]
+
+
+_GPU_HEADER = """
+@group(0) @binding(0) var<storage, read> solutions: array<f32>;
+@group(0) @binding(1) var<storage, read_write> objectives: array<f32>;
+struct Params { solution_length: u32, num_objectives: u32, pop_size: u32 }
+@group(0) @binding(2) var<uniform> params: Params;
+@group(0) @binding(3) var<storage, read> data: array<f32>;
+"""
+
+
+def test_gpu_problem_map_reduce_over_numpy_data():
+    np = pytest.importorskip("numpy")
+    if not hasattr(pg, "GpuProblem"):
+        pytest.skip("built without the gpu feature")
+    n, blocks = 300, 7
+    data = (np.arange(n) % 7) * 0.25  # float64: converted to float32 on upload
+    shader = _GPU_HEADER + """
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let n = params.solution_length;
+    let lo = wid.x * n / 7u;
+    let hi = (wid.x + 1u) * n / 7u;
+    for (var p: u32 = lid; p < params.pop_size; p = p + 64u) {
+        var f: f32 = 0.0;
+        for (var i: u32 = lo; i < hi; i = i + 1u) { f = f + solutions[p * n + i] * data[i]; }
+        objectives[wid.x * params.pop_size + p] = f;
+    }
+}"""
+    try:
+        p = pg.GpuProblem(n, 1, [pg.Real(0.0, 1.0)] * n, shader, direction=[-1],
+                          data=data, partial_blocks=blocks, finish=lambda sums: [sums[0]])
+    except BaseException as e:  # no usable adapter panics inside wgpu
+        pytest.skip(f"no GPU adapter: {e}")
+    ga = pg.NSGAII(p, population_size=40, execution_mode="gpu", seed=3)
+    ga.run(400)
+    for s in ga.get_archive():
+        assert s.objectives[0] == pytest.approx(float(data @ np.array(s.variables)), abs=1e-2)

@@ -46,6 +46,7 @@
 /// - on the CPU, blocks are summed in f64 and `finish(&sums)` turns each solution's `k` sums
 ///   into its objectives (see [`crate::core::reduce_partials`]).
 
+use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
 pub struct GpuEvaluator {
@@ -62,7 +63,7 @@ pub struct GpuEvaluator {
     pub solution_length: usize,
     pub num_objectives: usize,
     /// Map-reduce mode, see the module docs: (blocks, partials per solution, finish).
-    partials: Option<(u32, usize, fn(&[f64]) -> Vec<f64>)>,
+    partials: Option<(u32, usize, Arc<dyn Fn(&[f64]) -> Vec<f64> + Send + Sync>)>,
 }
 
 /// Cast any `&[T]` to `&[u8]`.
@@ -233,8 +234,13 @@ impl GpuEvaluator {
     /// Map-reduce mode (see the module docs): dispatch `blocks` workgroups, read back
     /// `blocks × pop × k` partial sums, and let `finish` turn each solution's summed partials
     /// into its objectives.
-    pub fn with_partials(mut self, blocks: u32, k: usize, finish: fn(&[f64]) -> Vec<f64>) -> Self {
-        self.partials = Some((blocks.max(1), k, finish));
+    pub fn with_partials(
+        mut self,
+        blocks: u32,
+        k: usize,
+        finish: impl Fn(&[f64]) -> Vec<f64> + Send + Sync + 'static,
+    ) -> Self {
+        self.partials = Some((blocks.max(1), k, Arc::new(finish)));
         self
     }
 
@@ -275,7 +281,7 @@ impl GpuEvaluator {
             .flat_map(|s| s.iter().map(|&v| v as f32))
             .collect();
 
-        let per_solution = self.partials.map_or(self.num_objectives, |(b, k, _)| b as usize * k);
+        let per_solution = self.partials.as_ref().map_or(self.num_objectives, |(b, k, _)| *b as usize * k);
         let output_size = (pop_size * per_solution * std::mem::size_of::<f32>()) as u64;
 
         let solution_buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -332,7 +338,7 @@ impl GpuEvaluator {
             });
             cpass.set_pipeline(&self.pipeline);
             cpass.set_bind_group(0, &bind_group, &[]);
-            let workgroups = self.partials.map_or((pop_size as u32 + 63) / 64, |(b, _, _)| b);
+            let workgroups = self.partials.as_ref().map_or((pop_size as u32 + 63) / 64, |(b, _, _)| *b);
             cpass.dispatch_workgroups(workgroups, 1, 1);
         }
 
@@ -349,8 +355,8 @@ impl GpuEvaluator {
         let results = {
             let raw = slice.get_mapped_range();
             let floats: &[f32] = unsafe { as_f32_slice(&raw) };
-            match self.partials {
-                Some((b, k, finish)) => crate::core::reduce_partials(floats, b as usize, pop_size, k, finish),
+            match &self.partials {
+                Some((b, k, finish)) => crate::core::reduce_partials(floats, *b as usize, pop_size, *k, finish.as_ref()),
                 None => floats
                     .chunks_exact(self.num_objectives)
                     .map(|chunk| chunk.iter().map(|&v| v as f64).collect())

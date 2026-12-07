@@ -17,6 +17,29 @@ if TYPE_CHECKING:  # for editors and type checkers; at runtime these load on fir
 _FROM_DASHBOARD = ("Dashboard", "show", "load", "reference_front")
 
 
+def jit(objective):
+    """Compile ``objective(x: ndarray) -> sequence of floats`` into a GIL-free ``objective_cfunc``.
+
+    ``Problem(..., objective_cfunc=puggles.jit(f))`` then runs ``f`` as machine code on every
+    thread with no Python calls. ``f`` must be Numba-compilable and return a tuple or array with
+    one float per objective. Needs ``pip install numba``.
+    """
+    try:
+        from numba import carray, cfunc, njit, types
+    except ImportError as e:
+        raise ImportError("puggles.jit needs numba: pip install numba") from e
+    f = njit(objective)
+    sig = types.void(types.CPointer(types.float64), types.int64, types.CPointer(types.float64), types.int64, types.voidptr)
+
+    @cfunc(sig)
+    def compiled(x, n, out, k, data):
+        r = f(carray(x, (n,)))
+        for i in range(k):
+            out[i] = r[i]
+
+    return compiled
+
+
 def __getattr__(name: str):
     if name in _FROM_DASHBOARD or name == "dashboard":
         import importlib
