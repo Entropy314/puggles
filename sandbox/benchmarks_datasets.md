@@ -546,4 +546,4 @@ Every cell is the mean over 3 runs (1kb–10mb) or a single run (100mb, 1gb). op
 
 ## Update: FFI study and final rerun (M3)
 
-A full rerun with the new `puggles-py-gpu` row, plus a measurement of Python↔Rust FFI cost, is in [`report_ffi_and_final.md`](report_ffi_and_final.md) (data: `results_datasets_ffi_rerun.json`). Summary: FFI is no longer a bottleneck (a NumPy batch objective is within 1 ms of a compiled one); the best puggles path is 3–17× faster than pymoo and 3–15× faster than pymoo + Numba at every size, loses to genevo/genetic_algorithm only at 1 KB single-objective, and a plain Python callable at 1 GB is slower than pymoo.
+A full rerun with the new `puggles-py-gpu` row, plus a measurement of Python↔Rust FFI cost, is in [`report_ffi_and_final.md`](report_ffi_and_final.md) (data: `results_datasets_ffi_rerun.json`). Summary: FFI is no longer a bottleneck (a NumPy batch objective is within 1 ms of a compiled one); the best puggles path is 5.7–48× faster than pymoo and 3–35× faster than pymoo + Numba at every size, loses to genevo/genetic_algorithm only at 1 KB single-objective, and a plain Python callable at 1 GB is slower than pymoo.
