@@ -1,0 +1,76 @@
+# puggles: Python↔Rust FFI, and a final comparison against every library (Apple M3)
+
+Written for: people deciding whether puggles beats pymoo, platypus, DEAP, genevo and genetic_algorithm, and how to run it fast from Python.
+Raw data: `results_datasets_ffi_rerun.json` (full rerun on the Apple M3, 8 cores, 16 GB, Metal GPU; same real-price datasets and equal-NFE method as [`benchmarks_datasets.md`](benchmarks_datasets.md)). Earlier baseline: `results_datasets_m3.json`.
+
+## 1. Is FFI a bottleneck? Not any more
+
+Only the Python bindings use FFI; native Rust has none. Measured on ZDT1, 10,000 evaluations, population 100, median of 5 runs (↓ lower is better):
+
+| objective style | n=10 variables | n=1000 variables |
+| --- | --- | --- |
+| plain Python callable (per solution) | 20.6 ms | 405 ms |
+| batch, Python lists | 22.2 ms | 562 ms |
+| batch, NumPy (`batch_numpy=True`) | 17.7 ms | 292 ms |
+| Numba `@cfunc`, GIL-free | 16.9 ms | 291 ms |
+
+- **`batch_numpy` is already at the floor.** It is within 1 ms of the compiled objective at n=10 and equal at n=1000, so the remaining time is the GA itself.
+- **Per-generation callbacks and results are cheap:** an empty callback adds about 1 ms per 100 generations; `get_archive()` takes about 7 µs.
+- **The plain callable's extra cost is the Python objective's own compute, not the crossing.** The gap between a callable and a compiled objective is mostly Python running the arithmetic.
+- **So I did not rewrite the core API** (flat buffers, closure `EvalFn`): it could not win anything measurable, and it would break the public Rust type.
+
+**What reduces cost, in order of benefit:**
+1. Use a batch objective with `batch_numpy=True` for NumPy/JAX/PyTorch code, one call per generation.
+2. For a pure-Python objective, `Problem(..., objective_cfunc=puggles.jit(f))` (new) compiles it with Numba and runs it GIL-free on all threads.
+3. For data-scanning objectives, `GpuProblem(data=..., partial_blocks=..., finish=...)` (new) keeps the work on the GPU; Python is called only once per solution per generation, for `finish`.
+
+## 2. Final comparison (opt time, best puggles path vs each library; ↑ = how many times faster puggles is)
+
+Best puggles path at each size, then the speed-up against each library's own time. Medians of 3 runs up to 10 MB; single runs at 100 MB and 1 GB.
+
+| size | objective | best puggles path | time | vs pymoo | vs pymoo + Numba | vs platypus | vs DEAP | vs genevo | vs genetic_algorithm |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 KB | single | native sequential | 9 ms | 48× | 35× | 83× | 17× | **0.5× (slower)** | **0.3× (slower)** |
+| 1 KB | multi | native row scan | 20 ms | 18× | 14× | 52× | 42× | n/a | n/a |
+| 1 MB | single | Python + JAX | 38 ms | 11× | 9.4× | 23× | 14× | 3.8× | 5.3× |
+| 1 MB | multi | Python + JAX | 52 ms | 8.9× | 6.8× | 28× | 24× | n/a | n/a |
+| 10 MB | single | Python GPU | 189 ms | 5.7× | 4.0× | 23× | 20× | 9.7× | 12× |
+| 10 MB | multi | Python GPU | 225 ms | 8.3× | 3.0× | 29× | 25× | n/a | n/a |
+| 100 MB | single | native GPU | 146 ms | 13× | 6.1× | 74× | 72× | 29× | 32× |
+| 100 MB | multi | native GPU | 125 ms | 17× | 8.6× | 93× | 117× | n/a | n/a |
+| 1 GB | single | Python GPU | 1.14 s | 14× | 6.2× | 101× | 93× | 37× | 42× |
+| 1 GB | multi | Python GPU | 1.80 s | 9.5× | 4.0× | 63× | 62× | n/a | n/a |
+
+genevo and genetic_algorithm are single-objective only. The new Python GPU path (`puggles-py-gpu`) matches native GPU puggles within noise (1.8 s vs 2.3 s at 1 GB multi-objective; 1.1 s at single).
+
+### Solution quality at 1 GB (higher is better)
+- **Multi-objective hypervolume** (normalized within the 1 GB result file): puggles 0.751, pymoo 0.730, DEAP 0.729, platypus 0.715. puggles ranks first on this run; the row-scan path (0.745) is slightly lower. This is **one seed**, so I treat it as "no worse", not as a win.
+- **Single-objective Sharpe:** puggles 0.06800, pymoo 0.06796, genetic_algorithm 0.06770, platypus 0.06767, DEAP 0.06735, genevo 0.06643. All within 2.5%.
+
+## 3. Where puggles wins, and where it doesn't
+
+**Wins**
+- **Every size, against pymoo, platypus and DEAP.** At least 3× and usually 8–100×. The gap is widest where puggles can use the GPU or a compiled objective.
+- **Large data:** on the GPU path, 1 GB takes about 1–2 s, against 17 s for pymoo and 113 s for platypus and DEAP.
+- **Against the Rust GA crates** at 1 MB and above: 4–42× faster than genevo and genetic_algorithm.
+- **Memory** (from the earlier run): native puggles needs 5–12 MB at 1 KB, against 57–153 MB for pymoo and DEAP.
+
+**Does not win**
+- **Tiny single-objective problems:** at 1 KB genevo and genetic_algorithm are 2–3× faster than native puggles (9 ms vs about 3–4 ms). Their per-evaluation cost is lower.
+- **Against pymoo + Numba on CPU-only machines at 1 GB:** only about 1.2× (GCP c3 result, see [`report_cuda_and_cloud.md`](report_cuda_and_cloud.md)). Here pymoo with a compiled objective is nearly as fast as anything puggles does without a GPU.
+- **Plain Python callables at large data:** `puggles-py` at 1 GB takes 114 s, **slower** than pymoo (17 s) and equal to platypus and DEAP, because every evaluation scans 1 GB inside Python. Use a batch or compiled objective.
+- **GPU paths have a fixed start-up of about 150–200 ms**, so below about 1 MB the CPU paths win.
+- **On an NVIDIA GPU, PyTorch f32 beat Rust-CUDA f64** at 1 GB (1.5 s vs 2.6 s, L4 result from the cloud report).
+
+## 4. Caveats
+- **This rerun is noisy on this laptop.** Several 10 MB and 1 GB rows moved by up to 2× against the baseline (e.g. 10 MB row scan 0.57 s → 3.6 s; pymoo at 1 GB 13.5 → 17.1 s; `puggles-py-cfunc` at 1 GB 19.6 → 25.2 s). Treat differences under about 2× as noise, and the "best path" at 10 MB as approximate. I did not re-run to smooth them, so the table uses this run's numbers as measured.
+- **100 MB and 1 GB are single runs; hypervolume is a single seed.**
+- **GCP machines were not rerun**; their numbers are the earlier baseline.
+- **Rust-CUDA** was not rebuilt on this Mac (no NVIDIA GPU), so those rows read "not built".
+
+## 5. What changed in this round
+- `puggles.jit(f)`: Numba-compiled GIL-free objective (test: identical front to the plain callable).
+- `GpuProblem(data=, partial_blocks=, partials_per_solution=, finish=)`: Python access to the map-reduce GPU kernel (test: matches NumPy).
+- `GpuEvaluator::with_partials` takes a closure.
+- New benchmark row `puggles-py-gpu`.
+- Not changed, on purpose: the core evaluation API (see section 1).
