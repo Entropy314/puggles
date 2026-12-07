@@ -56,7 +56,7 @@ genevo and genetic_algorithm are single-objective only. The new Python GPU path 
 - **Memory** (from the earlier run): native puggles needs 5–12 MB at 1 KB, against 57–153 MB for pymoo and DEAP.
 
 **Does not win**
-- **Tiny single-objective problems:** at 1 KB genevo and genetic_algorithm are 2–3× faster than native puggles (puggles 9 ms vs genevo 4.5 ms and genetic_algorithm 2.7 ms). Their per-evaluation cost is lower.
+- **Tiny single-objective problems:** at 1 KB genevo and genetic_algorithm are 2–3× faster than native puggles (puggles 8.8 ms vs genevo 4.5 ms and genetic_algorithm 2.4 ms). Their per-evaluation cost is lower.
 - **Against pymoo + Numba on CPU-only machines at 1 GB:** only about 1.2× (GCP c3 result, see [`report_cuda_and_cloud.md`](report_cuda_and_cloud.md)). Here pymoo with a compiled objective is nearly as fast as anything puggles does without a GPU.
 - **Plain Python callables at large data:** `puggles-py` at 1 GB takes 114 s, **slower** than pymoo (17 s) and equal to platypus and DEAP, because every evaluation scans 1 GB inside Python. Use a batch or compiled objective.
 - **GPU paths have a fixed start-up of about 150–200 ms**, so below about 1 MB the CPU paths win.
