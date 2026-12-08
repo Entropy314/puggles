@@ -93,3 +93,28 @@ Same driver, same M3, with other programs closed. 180 size/mode/lib medians matc
 | 1 GB | multi | py-gpu 812 ms | pymoo+Numba 6.4 s | 7.8× |
 
 Against plain pymoo the margin is 13.0 s vs 0.8 s at 1 GB (about 16×). The 1 GB CPU-only puggles-par run is 16.5 s, so it is slower than pymoo+Numba (6.3 s) on this machine. Treat the first rerun's 10 MB outliers (e.g. rowscan 3.6 s) as noise. Small GPU rows (10–100 MB) still vary by about 1.5–2× between runs.
+
+## GPU on GCP: wgpu on an NVIDIA L4 via Vulkan (`results_datasets_gcp_l4_vulkan.json`)
+
+The earlier L4 run could not use wgpu: the Deep Learning VM image's server driver does not expose NVIDIA's Vulkan driver, so wgpu fell back to the `llvmpipe` software renderer. This run used plain Ubuntu 24.04 with `apt install nvidia-driver-580-open` (setup: `scripts/gcp/run_vulkan.sh`), where `vulkaninfo` lists the L4 and wgpu uses it. Machine: `g2-standard-8` Spot, 8 vCPU Xeon, L4 23 GB, us-east4-c. Same driver, sizes, NFE and seeds as the M3 runs; 132 records, all `ok`. Opt time, median, lower is better.
+
+**Multi-objective (single-objective is within about 10%, see the JSON)**
+
+| path | machine | 1 KB | 1 MB | 10 MB | 100 MB | 1 GB |
+|---|---|---|---|---|---|---|
+| puggles py-GPU | L4 | 575 ms | 573 ms | 619 ms | 466 ms | 1.5 s |
+| puggles py-GPU | M3 | 189 ms | 209 ms | 233 ms | 144 ms | 812 ms |
+| puggles native GPU | L4 | 612 ms | 613 ms | 626 ms | 534 ms | 1.6 s |
+| puggles native GPU | M3 | 180 ms | 192 ms | 230 ms | 290 ms | 1.5 s |
+| puggles 8 threads | L4 | 62 ms | 226 ms | 1.6 s | 3.7 s | 36.7 s |
+| pymoo + Numba | L4 | 967 ms | 1.0 s | 1.5 s | 1.4 s | 10.5 s |
+| pymoo + Numba | M3 | 305 ms | 359 ms | 702 ms | 868 ms | 6.4 s |
+| pymoo | L4 | 994 ms | 1.5 s | 3.0 s | 3.5 s | 31.3 s |
+| pymoo | M3 | 353 ms | 401 ms | 1.1 s | 1.7 s | 13.1 s |
+
+- **Where puggles wins on the L4:** from 10 MB up, the GPU path beats pymoo+Numba by 2.4× at 10 MB, 2.9× at 100 MB and 6.9× at 1 GB (1.5 s vs 10.5 s). Against plain pymoo at 1 GB it is 21× faster.
+- **Against the other GPU paths on the L4 (November):** it ties PyTorch CUDA (1.5 s at 1 GB) and beats Rust-CUDA (2.6 s). The wgpu kernel is f32; Rust-CUDA is f64.
+- **Where it loses:** at 1 KB and 1 MB, 8 CPU threads are faster (62 ms vs 575 ms at 1 KB). The GPU path has about 0.5 s of fixed start-up cost (device, shader, data upload) that the M3 mostly avoids (about 0.15 s).
+- **Same code, different GPU:** the L4 is about 1.9× slower than the M3 at 1 GB and 3× slower on small data. The L4 VM's CPU is also slower, so pymoo is 2.4× slower there. The relative lead over pymoo+Numba at 1 GB is smaller on the L4 (6.9×) than on the M3 (7.9×).
+- **Quality:** Sharpe at 1 GB is 0.0680 on the GPU paths, the same as pymoo (0.0680); hypervolume matches across libraries at every size.
+- **Caveats:** 100 MB and 1 GB are single runs. One Spot VM, one zone. Hypervolume is normalized per result file, so compare within a file only.
