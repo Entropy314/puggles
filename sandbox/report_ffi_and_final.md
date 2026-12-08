@@ -118,3 +118,26 @@ The earlier L4 run could not use wgpu: the Deep Learning VM image's server drive
 - **Same code, different GPU:** the L4 is about 1.9× slower than the M3 at 1 GB and 3× slower on small data. The L4 VM's CPU is also slower, so pymoo is 2.4× slower there. The relative lead over pymoo+Numba at 1 GB is smaller on the L4 (6.9×) than on the M3 (7.9×).
 - **Quality:** Sharpe at 1 GB is 0.0680 on the GPU paths, the same as pymoo (0.0680); hypervolume matches across libraries at every size.
 - **Caveats:** 100 MB and 1 GB are single runs. One Spot VM, one zone. Hypervolume is normalized per result file, so compare within a file only.
+
+## GPU on GCP: CUDA, PyTorch and CPU rows on the L4 VM, rerun (`results_datasets_gcp_g2_rerun.json`)
+
+The full suite on the Deep Learning image `g2-standard-8` (L4, Spot, us-east4-c), 406 records: 374 `ok`, 10 `no GPU`, 22 `error`. The VM was deleted afterwards. Opt time, median, lower is better; multi-objective (single-objective within about 5%).
+
+| path | 1 KB | 1 MB | 10 MB | 100 MB | 1 GB |
+|---|---|---|---|---|---|
+| puggles Rust-CUDA (f64) | 1.76 s | 1.92 s | 1.95 s | 1.97 s | 4.2 s |
+| puggles Python + PyTorch CUDA (f32) | 2.0 s | 1.9 s | 2.0 s | 2.0 s | 3.1 s |
+| puggles Python + JAX (CPU) | 87 ms | 166 ms | 567 ms | 937 ms | 9.2 s |
+| puggles Python + Numba batch (CPU) | 84 ms | 168 ms | 586 ms | 993 ms | 10.8 s |
+| puggles 8 threads | 58 ms | 231 ms | 1.6 s | 3.5 s | 35.3 s |
+| pymoo + Numba | 947 ms | 1.0 s | 1.5 s | 1.3 s | 10.7 s |
+| pymoo | 990 ms | 1.5 s | 3.0 s | 3.6 s | 31.4 s |
+| platypus / DEAP | 2.3–2.7 s | 2.7–3.3 s | 6.4–7.0 s | 5.7–5.8 s | 67 s |
+
+- **The CUDA rows are slower than in November.** Rust-CUDA took 216 ms at 1 KB and 2.6 s at 1 GB; PyTorch took 571 ms and 1.5 s. Now both have a flat floor of about 1.8–2.0 s at every size and reach 4.2 s and 3.1 s at 1 GB. I have not found why. The driver and the VM image changed between runs (the VM was reset to load a matching NVIDIA kernel module), so the table above is not comparable with November's CUDA numbers. The Vulkan-VM table above, from a clean Ubuntu install, is the better L4 reference for the wgpu path.
+- **On this VM the CPU-side Python paths (JAX, Numba) are faster than the CUDA paths at 1 GB** (9.2 s and 10.8 s are slower than 3.1–4.2 s, but within 2–3×), and below 100 MB they are far faster (87 ms vs about 2 s at 1 KB).
+- **puggles-gpu is `no GPU` (10 rows) and puggles-py-gpu is `error` (22 rows):** on this image wgpu sees only `llvmpipe`, and the Python build here was compiled without the `gpu` feature. Both are covered by the clean-Ubuntu Vulkan run above.
+- **`puggles-cubecl` is not a GPU result.** It reports 1.4 s at 1 GB, but this VM only exposes the `llvmpipe` software renderer to wgpu, and unlike puggles' own wgpu path, CubeCL does not detect that. Treat it as CPU emulation, as in November. I have not verified this on the VM.
+- **Quality and the CPU comparison are unchanged:** pymoo + Numba beats 8-thread puggles at 1 GB (10.7 s vs 35.3 s) on this slower CPU, and JAX/Numba puggles beat pymoo + Numba only at 10 MB and below.
+
+**Overall on a GCP L4:** puggles' best GPU result is wgpu on clean Ubuntu (1.5 s at 1 GB, about 7× faster than pymoo + Numba). The Deep Learning image rows measure CUDA through a driver stack I changed during the session, so don't quote them as the CUDA path's speed. The M3 and clean-Vulkan comparison earlier in this report is the one to rely on.
