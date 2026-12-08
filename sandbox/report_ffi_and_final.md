@@ -74,3 +74,22 @@ genevo and genetic_algorithm are single-objective only. The new Python GPU path 
 - `GpuEvaluator::with_partials` takes a closure.
 - New benchmark row `puggles-py-gpu`.
 - Not changed, on purpose: the core evaluation API (see section 1).
+
+## Quiet-machine rerun (`results_datasets_ffi_rerun2.json`)
+
+Same driver, same M3, with other programs closed. 180 size/mode/lib medians match the first rerun; 25 differ by more than 1.5×, and the quiet run is usually faster. The verdict doesn't change. Best puggles path vs the best other library (median optimise time):
+
+| size | obj | best puggles | best other | other ÷ puggles |
+|---|---|---|---|---|
+| 1 KB | single | seq 9 ms | genetic_algorithm 2 ms | 0.3× (loss) |
+| 1 KB | multi | rowscan 19 ms | pymoo+Numba 305 ms | 15.8× |
+| 1 MB | single | py-jax 40 ms | genevo 151 ms | 3.8× |
+| 1 MB | multi | py-jax 51 ms | pymoo+Numba 359 ms | 7.0× |
+| 10 MB | single | py-jax 265 ms | pymoo+Numba 725 ms | 2.7× |
+| 10 MB | multi | gpu 230 ms | pymoo+Numba 702 ms | 3.1× |
+| 100 MB | single | gpu 130 ms | pymoo+Numba 843 ms | 6.5× |
+| 100 MB | multi | py-gpu 144 ms | pymoo+Numba 868 ms | 6.0× |
+| 1 GB | single | py-gpu 808 ms | pymoo+Numba 6.3 s | 7.8× |
+| 1 GB | multi | py-gpu 812 ms | pymoo+Numba 6.4 s | 7.8× |
+
+Against plain pymoo the margin is 13.0 s vs 0.8 s at 1 GB (about 16×). The 1 GB CPU-only puggles-par run is 16.5 s, so it is slower than pymoo+Numba (6.3 s) on this machine. Treat the first rerun's 10 MB outliers (e.g. rowscan 3.6 s) as noise. Small GPU rows (10–100 MB) still vary by about 1.5–2× between runs.
