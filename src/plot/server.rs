@@ -929,12 +929,16 @@ mod tests {
     use crate::gatypes::{Real, SolutionDataTypes};
     use crate::genetic_algorithms_v2::{ExecutionMode, NSGAII};
 
-    fn get(dash: &Dashboard, method: &str, path: &str, extra: &str) -> String {
+    fn send(dash: &Dashboard, raw: &str) -> String {
         let mut s = TcpStream::connect(dash.addr()).unwrap();
-        write!(s, "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{extra}\r\n").unwrap();
+        s.write_all(raw.as_bytes()).unwrap();
         let mut out = String::new();
         s.read_to_string(&mut out).unwrap();
         out
+    }
+
+    fn get(dash: &Dashboard, method: &str, path: &str, extra: &str) -> String {
+        send(dash, &format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{extra}\r\n"))
     }
 
     #[test]
@@ -1052,7 +1056,9 @@ mod tests {
     }
 
     fn post_json(dash: &Dashboard, path: &str, body: &str) -> String {
-        get(dash, "POST", path, &format!("Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()))
+        // Exactly Content-Length body bytes: stray bytes left unread make macOS reset the
+        // connection and drop the response.
+        send(dash, &format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()))
     }
 
     #[test]
