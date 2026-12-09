@@ -26,7 +26,7 @@ puggles is a Rust implementation of NSGA-II (Non-dominated Sorting Genetic Algor
    - [Checkpoint & resume](#12-checkpoint--resume)
    - [Reproducibility & metrics](#13-reproducibility--metrics)
 5. [Execution Modes](#execution-modes)
-6. [GPU Acceleration](#gpu-acceleration)
+6. [GPU Acceleration](#gpu-acceleration) (including [large datasets: map-reduce evaluation](#large-datasets-map-reduce-evaluation))
 7. [Visualization & Dashboard](#visualization--dashboard)
 8. [Dominance & Sorting](#dominance--sorting)
 9. [Reference](#reference)
@@ -226,7 +226,7 @@ Default operators by type (every mutation at the per-gene rate `1/n`):
 When the objective is expensive, evaluate the whole unevaluated set in one call. Use the `Problem` struct literal with `EvalFn::Batch` (the positional `Problem::new` only builds `EvalFn::Single`):
 
 ```rust
-use puggles::core::{EvalFn, Problem};
+use puggles::core::{Encoding, EvalFn, Problem};
 
 fn batch_sphere(inputs: &Vec<Vec<f64>>) -> Vec<Vec<f64>> {
     inputs.iter()
@@ -242,6 +242,8 @@ let problem = Arc::new(Problem {
     direction: Some(vec![-1]),
     solution_data_types: vec![SolutionDataTypes::Real(Real::new(Some(-5.0), Some(5.0))); 5],
     eval_fn: EvalFn::Batch(batch_sphere),
+    variable_constraints: None,
+    encoding: Encoding::PerGene,
 });
 ```
 
@@ -262,6 +264,8 @@ let problem = Arc::new(Problem::new(
 let mut ga = NSGAII::new(Arc::clone(&problem), 200, ExecutionMode::MultiThreaded);
 ga.run(50_000);
 ```
+
+> **Not the textbook DTLZ.** These functions return `n - 1` objectives for `n` variables and hard-code `k = n - 5` distance variables, so they need `n >= 6` (the example above uses 12) and their fronts differ from published DTLZ results. Use them for smoke tests; for comparisons with the literature, write the standard definition yourself.
 
 > `dtlz4` takes an extra `alpha` parameter, so it isn't a bare `fn(&Vec<f64>) -> Vec<f64>`. Wrap it: `|x| dtlz4(x, 100.0)` — note a non-capturing closure coerces to a function pointer.
 
@@ -503,7 +507,8 @@ ga2.run(200_000)
 |---|---|
 | `Sequential` | Single CPU thread |
 | `MultiThreaded` | All CPU cores via Rayon (**default**, `ExecutionMode::default()`) |
-| `GPU` | wgpu compute shader — requires `--features gpu` and an attached `GpuEvaluator` |
+| `GPU` | The attached device evaluator: a `GpuEvaluator` (`--features gpu`), a `RowScanEvaluator`, or any `BatchEvaluator` via `with_batch_evaluator` |
+| `Auto` | Decided on the first evaluation: a few solutions are timed sequentially (and the attached device evaluator once) and the cheapest projected generation wins. `execution_info()` reports the choice and why |
 
 The requested mode isn't always the effective one: `GPU` falls back to `MultiThreaded` when the `gpu` feature is off or no evaluator is attached, and a batch objective bypasses per-solution parallelism entirely. Ask what will actually run:
 
@@ -536,6 +541,35 @@ ga.run(50_000);
 - `new_blocking` panics if no GPU adapter is available, and prints the selected adapter to stderr (`puggles: GPU = <name> (<type>, <backend>)`) — a reliable confirmation a real device is in use.
 - GPU applies only to `EvalFn::Single` problems; batch problems always run their closure on the CPU.
 - Objective values are computed in `f32` on the GPU and returned as `f64`.
+- `new_blocking_with_data(shader, solution_length, num_objectives, &[f32])` also binds a read-only array at `@group(0) @binding(3)` (a covariance matrix, a lookup table, a dataset).
+- A CPU software renderer is detected: `is_software_renderer()` is true and the adapter line says so, so a slow "GPU" run is not mistaken for a real one.
+
+### Large datasets: map-reduce evaluation
+
+If the objective scans a dataset, per-solution evaluation reads the data once per solution. A map-reduce evaluator reads it once per generation for the whole population. Two implementations share the `BatchEvaluator` trait (`evaluate_batch`, `device_description`, `evaluated_count`) and attach through `NSGAII::with_batch_evaluator` / `NSGAIII::with_batch_evaluator` (it takes precedence over `with_gpu_evaluator`; run in `ExecutionMode::GPU` or `Auto`).
+
+**CPU — `RowScanEvaluator`** ([src/row_scan.rs](src/row_scan.rs), compiled doc example included):
+
+| Closure | Runs | Job |
+|---|---|---|
+| `prepare(&[f64]) -> Vec<f64>` | once per solution per generation | e.g. normalize weights, pack the open stations |
+| `kernel(&prepared, &row, &mut acc)` | rows × population times; generic, so it inlines | add one row's contribution to the solution's `k` sums |
+| `finish(&[f64]) -> Vec<f64>` | once per solution | turn the `k` summed values into objectives |
+
+Rayon threads take blocks of 4,096 rows and keep private accumulators that are summed at the end. Data is a row-major `Arc<[f64]>` of `rows × cols`.
+
+**GPU — partials mode:**
+
+```rust
+let evaluator = GpuEvaluator::new_blocking_with_data(shader, n, objectives, &data_f32)
+    .with_partials(blocks, k, |sums| vec![sums[0] / rows as f64]);
+```
+
+`blocks` workgroups are dispatched whatever the population size; workgroup `b` owns a block of rows, and thread `p` accumulates for solution `p`. The shader writes `objectives[(b * pop_size + p) * k + j]` — partial sum `j` of solution `p` over block `b` — and the CPU sums blocks in f64 (`core::reduce_partials`) before calling `finish`. See the top of [src/gpu_evaluator.rs](src/gpu_evaluator.rs) for the contract. Keep per-thread accumulators in `vec4` registers with an unrolled inner loop: a loop-indexed per-thread array measured about 5× slower.
+
+**What to expect** (Apple M3, 1 GB of rows, population 100; `sandbox/benchmarks_datasets.md` and `sandbox/benchmarks_ems.md`): the row scan is 9–11× faster than the per-solution path and the GPU ~25×. At 1 KB the GPU loses to the CPU because dispatch costs more than the work, so use `Auto` when dataset size varies. Memory: the evaluator holds the dataset (plus an f32 copy on the GPU), so budget 1–2× the data size on top of the library's own use.
+
+**Other devices:** implement `BatchEvaluator` in your own crate. [`puggles-cuda/`](puggles-cuda/) does this with Rust-CUDA kernels; it is a separate, unpublished crate because Rust-CUDA needs nightly and git dependencies.
 
 ---
 
@@ -746,7 +780,8 @@ Construct with `Problem::new(...)` (panics on invalid config), `Problem::try_new
 | `take_archive()` | `Vec<Solution>` | Move the archive out (leaves it empty) |
 | `get_nfe()` | `usize` | Total evaluations so far |
 | `effective_mode()` | `ExecutionMode` | The path evaluation will actually take |
-| `execution_info()` | `ExecutionInfo` | Requested vs effective mode, CPU threads, GPU device, and why they differ |
+| `execution_info()` | `ExecutionInfo` | Requested vs effective mode, CPU threads, GPU device, and why they differ (including what `Auto` chose) |
+| `with_batch_evaluator(e)` | `Self` | Attach any `BatchEvaluator` (`RowScanEvaluator`, CUDA, ...) for `GPU`/`Auto` mode |
 | `gpu_evaluations()` | `Option<usize>` | Solutions evaluated on the GPU so far, if an evaluator is attached |
 | `last_generation_times()` | `GenerationTimes` | Seconds the last generation spent in variation, evaluation, selection and archive update |
 | `save_state()` / `load_state(GaState)` | `GaState` / `()` | Checkpoint and resume ([§12](#12-checkpoint--resume)) |

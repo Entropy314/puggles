@@ -487,3 +487,67 @@ A second large-data benchmark, written up in full in [`benchmarks_datasets.md`](
 4. **Quality is comparable.** No library has the best Pareto front at every size; pymoo and platypus lead at 1 GB (HV 0.702 vs puggles' 0.668, a single run). Single-objective Sharpe agrees within about 1%, except genevo, which is lowest.
 5. **Memory.** Native puggles uses 5–36 MB up to 10 MB of data, against 53–141 MB for the Python libraries. At 1 GB the dataset dominates every library (2.7–2.9 GB). The GPU path adds about 1.8 GB for its device copy.
 6. **Not yet measured:** the CUDA backend with Rust kernels ([`../puggles-cuda/`](../puggles-cuda/)) is written but not built. It needs Linux and an NVIDIA GPU.
+
+## 8. Rerun after the clippy cleanup, with memory (2026-12-08)
+
+**What was compared.** Baseline = commit `59f3d34`; current = the same tree plus the clippy/hygiene
+changes (8 files in `src/`, no algorithm changes). Both built from the same sandbox, run interleaved
+(base, current, base, current...), 5 runs of each benchmark, medians reported. Apple M3, 8 cores. The
+machine was not fully idle (load average 3–5), so "spread" below is the max–min range over all 10 runs
+and a delta inside it is noise. Memory is the **peak memory footprint** from `/usr/bin/time -l`
+(not max RSS, which under-reports under swap pressure), except the `bench_large_data` stage columns,
+which are the in-process RSS sampler.
+
+**Verdict: no change.** Every timing delta is within run-to-run noise (|Δ| ≤ 3%, except two noisy
+parallel rows), instructions retired match to ±0.4%, memory is identical, and a seeded run
+(NSGA-II ZDT1, NSGA-II DTLZ2, NSGA-III DTLZ2) gives a byte-identical Pareto front on both builds.
+
+### Native (Rust)
+
+| benchmark | base | current | Δ | spread |
+|---|---:|---:|---:|---:|
+| ZDT1 NSGA-II, sequential (ms) | 16.7 | 16.9 | +1.2% | 6% |
+| ZDT1 NSGA-II, parallel (ms) | 24.7 | 24.9 | +0.8% | 11% |
+| Expensive objective, sequential (ms) | 114.8 | 115.9 | +1.0% | 2% |
+| Expensive objective, parallel (ms) | 44.9 | 40.5 | −9.8% | 28% (noisy) |
+| DTLZ2 NSGA-II, sequential (ms) | 47.6 | 47.8 | +0.4% | 2% |
+| DTLZ2 NSGA-II, parallel (ms) | 64.3 | 64.1 | −0.3% | 2% |
+| Rastrigin single-objective (ms) | 12.6 | 12.7 | +0.8% | 3% |
+| Rastrigin best f | 0.4987 | 0.4987 | 0 | — |
+| Portfolio 1 GB, optimisation stage seq / par (ms) | 17.6 / 21.6 | 17.6 / 21.5 | 0% / −0.5% | 3% / 6% |
+| ZDT1 IGD (seq) | 0.0045 | 0.0044 | noise | 9% |
+
+### Python (puggles wheel built from each commit)
+
+| benchmark | base | current | Δ |
+|---|---:|---:|---:|
+| ZDT1, puggles (py) (ms) | 21.0 | 20.7 | −1.7% |
+| ZDT1, puggles (py, batch) (ms) | 21.6 | 21.8 | +0.7% |
+| DTLZ2, puggles (py) (ms) | 80.0 | 78.6 | −1.8% |
+| DTLZ2, puggles-III (py) (ms) | 73.6 | 73.7 | +0.1% |
+| DTLZ2, puggles-III (py) HV | 0.7337 | 0.7329 | −0.1% (unseeded runs) |
+
+### Memory
+
+| process | peak footprint, base | current |
+|---|---:|---:|
+| `bench_mem` (puggles native, portfolio) | 4.1 MB | 4.2 MB |
+| `bench_zdt1` / `bench_dtlz` / `bench_singleobj` (whole process) | 3.5 / 2.9 / 3.1 MB | 3.3 / 3.0 / 3.0 MB |
+| `bench_large_data`, 1 GB stage (RSS) | 1942 MB | 1942 MB |
+| `bench_opt_mem.py puggles` | 21.6 MB | 21.4 MB |
+| `bench_python.py` / `bench_dtlz.py` (all libraries in one process) | 53.4 / 57.4 MB | 53.6 / 57.5 MB |
+
+One library per process, portfolio problem (20 assets, pop 200, NFE 10,000), current build:
+
+| library | ms | peak RSS (MB) | peak footprint (MB) |
+|---|---:|---:|---:|
+| puggles (py) | 48 | 35 | 21 |
+| pymoo | 196 | 71 | 52 |
+| platypus | 1420 | 37 | 24 |
+| DEAP | 1372 | 42 | 28 |
+
+Native puggles: 7–8 MB RSS (`bench_mem`), 3–4 MB footprint for the whole benchmark process.
+
+Note: the tiny native footprints (3–4 MB) are for the whole process including the Rust runtime;
+the optimiser's own working set is far smaller. The per-stage RSS in `bench_large_data` includes
+polars buffers, so it measures the dataset, not the optimiser.

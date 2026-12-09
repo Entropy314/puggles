@@ -63,6 +63,11 @@ against pymoo's 0.076.
 - **Batch objectives** — `batch_objective_function=f` evaluates a whole population per call,
   amortizing the GIL. ~1.8× on an expensive objective; a wash on a cheap one. Works with both
   `NSGAII` and `NSGAIII`.
+- **Faster objectives that scan data** — two ways to skip per-call Python overhead:
+  - `batch_numpy=True` passes the whole population to `batch_objective_function` as one
+    `(P, n)` float64 array, so a vectorized numpy objective runs once per generation.
+  - `objective_cfunc=puggles.jit(f)` compiles `f` with Numba (`pip install numba`) and calls it
+    from every Rust thread with the GIL released. Pass read-only data with `cfunc_data=array`.
 - **Permutation encoding** — `permutation=True` for ordering problems (TSP, scheduling); uses
   order crossover and swap mutation so solutions stay valid permutations.
 - **Checkpoint & resume** — `ga.save_state()` returns JSON, `ga.load_state(s)` restores it, so
@@ -75,7 +80,9 @@ against pymoo's 0.076.
 - **Reproducible runs** — `seed=42` fixes the initial population, crossover, mutation, and
   selection, so a run repeats exactly. Omit it for fresh randomness each time.
 - **GPU evaluation** via `GpuProblem` and a WGSL compute shader (experimental; build from source
-  with `--features gpu` — the PyPI wheels are CPU-only)
+  with `--features gpu` — the PyPI wheels are CPU-only). `data=` binds an array to the shader;
+  `partial_blocks=`, `partials_per_solution=` and `finish=` switch on map-reduce mode, which
+  reads a large dataset once per generation instead of once per solution (see below)
 - **Clear errors** — invalid bounds or configuration raise `ValueError`, not a Rust panic.
 - Built-in DTLZ1–7 benchmark problems
 - **Live dashboard** (optional add-on) — `callback=pg.Dashboard(ga)` shows the evolving front,
@@ -142,6 +149,40 @@ objective the run keeps its full multithreaded speed while you watch it.
 Without the add-on, `import puggles` never loads it. `pg.Dashboard`, `pg.show`, `pg.load` and
 `pg.reference_front` then raise an `ImportError` that gives the install command. Any other
 callable still works as `callback=`.
+
+## Objectives that scan a large dataset
+
+A Python objective that loops over millions of rows pays for it once per solution. Pick the
+cheapest path that fits:
+
+```python
+import numpy as np, puggles as pg
+
+returns = np.random.default_rng(0).normal(size=(1_000_000, 8))   # rows x assets
+
+# 1. Vectorized per generation: one (P, n) array in, one (P, objectives) array out.
+def batch(pop):                                  # pop: (P, 8) float64
+    w = pop / pop.sum(axis=1, keepdims=True)
+    r = returns @ w.T                            # (rows, P)
+    return np.column_stack([-r.mean(axis=0), r.std(axis=0)])
+
+problem = pg.Problem(8, 2, [pg.Real(0.0, 1.0)] * 8, batch_objective_function=batch,
+                     batch_numpy=True, direction=[-1, -1])
+
+# 2. Compiled, GIL-free, multithreaded: Numba machine code called from every Rust thread.
+def sphere(x):                                   # Numba-compilable code only, no Python objects
+    s = 0.0
+    for v in x:
+        s += v * v
+    return (s, 1.0 - s)
+
+fast = pg.Problem(4, 2, [pg.Real(0.0, 1.0)] * 4, objective_cfunc=pg.jit(sphere), direction=[-1, -1])
+```
+
+On a 1 GB dataset the numpy batch path is about as fast as pymoo (numpy dominates); the
+native Rust paths — a built-in objective, or a row-scan or GPU map-reduce evaluator in Rust —
+are 10–25× faster. See `sandbox/benchmarks_datasets.md` and the Rust
+[GUIDE](https://github.com/Entropy314/puggles/blob/master/GUIDE.md).
 
 ## Tuning operators
 

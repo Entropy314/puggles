@@ -1,3 +1,4 @@
+#![allow(clippy::ptr_arg)] // fn-pointer objectives take &Vec<f64>
 //! Guards for the bug fixes and features added after the 2026-09-08 audit.
 //!
 //! One test per defect or capability, each the smallest thing that fails if it regresses.

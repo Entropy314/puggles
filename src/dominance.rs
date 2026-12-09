@@ -92,7 +92,7 @@ fn single_objective_fronts(population: &[Solution]) -> Vec<Vec<usize>> {
     let use_constraints = problem.has_constraints();
     // ParetoDominance only negates the objective when direction[0] == -1 (minimize); when
     // direction is None it does not negate (treats it as maximize). Mirror that exactly.
-    let minimize = problem.direction.as_ref().map_or(false, |d| d[0] == -1);
+    let minimize = problem.direction.as_ref().is_some_and(|d| d[0] == -1);
 
     // Sort key: smaller `primary` (fewer violations) is better, then smaller violation
     // magnitude among equally-infeasible solutions, then higher `adj`. Mirrors the three
@@ -126,7 +126,7 @@ fn single_objective_fronts(population: &[Solution]) -> Vec<Vec<usize>> {
     let mut prev: Option<(usize, f64, f64)> = None;
     for &i in &order {
         let k = key(i);
-        if prev.map_or(false, |p| p == k) {
+        if prev == Some(k) {
             current.push(i);
         } else {
             if !current.is_empty() {
@@ -163,7 +163,8 @@ pub fn fast_non_dominated_sort<D: Dominance + ?Sized>(
     // Best-Order-Sort only pays off once the population is large enough — below ~N=200 its
     // per-objective sorted-list overhead makes ENS-SS faster (it's ~0.8× at N=100), while it
     // grows to ~1.4× at N=500 and ~2.3× at N=4000. Route small sorts to ENS so there is never a
-    // regression. // ponytail: threshold from the `bench_sort_bos_vs_ens` micro-benchmark.
+    // regression. // ponytail: threshold from the `bench_sort_bos_vs_ens` micro-benchmark (Apple M3);
+    // re-run it (`cargo test --release -- --ignored bench_sort_bos_vs_ens`) if the sort or hardware changes.
     if use_constraints || population.len() < 200 {
         ens_ss_fronts(population, dominance)
     } else {
@@ -246,9 +247,10 @@ fn ens_ss_fronts<D: Dominance + ?Sized>(population: &[Solution], dominance: &D) 
 
 /// Best-Order-Sort (Roy, Islam, Deb 2016) for unconstrained problems. Same exact fronts as ENS,
 /// but each solution is only compared within per-objective sorted lists, so the comparison count
-/// grows more slowly with population size. // ponytail: unconstrained only — the objective-sorted
+/// grows more slowly with population size. Unconstrained only: the objective-sorted
 /// invariant doesn't hold under constraint dominance; `fast_non_dominated_sort` routes constrained
 /// problems to `ens_ss_fronts`.
+#[allow(clippy::needless_range_loop)] // the scan indexes q[k][i] and comp[k][f] in lock-step
 fn best_order_sort<D: Dominance + ?Sized>(population: &[Solution], dominance: &D) -> Vec<Vec<usize>> {
     let n = population.len();
     let problem = &population[0].problem;

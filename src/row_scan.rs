@@ -8,6 +8,32 @@
 //!
 //! Attach it like any device backend and run in `ExecutionMode::GPU` (meaning "use the attached
 //! batch evaluator") or `ExecutionMode::Auto`.
+//!
+//! ```
+//! use puggles::{core::*, gatypes::*, genetic_algorithms_v2::*, row_scan::RowScanEvaluator};
+//! use std::sync::Arc;
+//!
+//! // 1,000 rows of (a, b). Objective: mean squared distance of every row to the point x.
+//! let rows = 1_000;
+//! let data: Vec<f64> = (0..rows * 2).map(|i| (i % 7) as f64 / 7.0).collect();
+//! let scan = RowScanEvaluator::new(
+//!     data,
+//!     2,                                    // columns per row
+//!     1,                                    // sums kept per solution
+//!     |x: &[f64]| x.to_vec(),               // prepare: once per solution per generation
+//!     |x: &[f64], row: &[f64], acc: &mut [f64]| {
+//!         acc[0] += (row[0] - x[0]).powi(2) + (row[1] - x[1]).powi(2);
+//!     },
+//!     move |s: &[f64]| vec![s[0] / rows as f64], // finish: sums -> objectives
+//! );
+//!
+//! // The Problem's own objective is bypassed once an evaluator is attached.
+//! let types = vec![SolutionDataTypes::Real(Real::new(Some(0.0), Some(1.0))); 2];
+//! let problem = Arc::new(Problem::new(2, 1, None, None, Some(vec![-1]), types, |x| vec![x[0]]));
+//! let mut ga = NSGAII::new(problem, 20, ExecutionMode::GPU).with_batch_evaluator(scan);
+//! ga.run(200);
+//! assert!(!ga.get_archive().is_empty());
+//! ```
 
 use crate::core::BatchEvaluator;
 use rayon::prelude::*;

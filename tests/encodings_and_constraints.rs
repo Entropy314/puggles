@@ -1,3 +1,4 @@
+#![allow(clippy::ptr_arg)] // fn-pointer objectives take &Vec<f64>
 //! Regression guards for the defects found in the 2026-08-31 audit. Each test is the smallest
 //! thing that fails if one of those defects comes back.
 //!
@@ -129,7 +130,7 @@ fn uniform_crossover_recombines_rather_than_swapping() {
     for _ in 0..50 {
         let (c1, _) = op.crossover(&p1, &p2, &mut rng);
         // A genuine mix has genes from both parents; the old per-bit loop always returned p2.
-        if c1.solution.iter().any(|&v| v == 10.0) && c1.solution.iter().any(|&v| v == 90.0) {
+        if c1.solution.contains(&10.0) && c1.solution.contains(&90.0) {
             mixed += 1;
         }
     }

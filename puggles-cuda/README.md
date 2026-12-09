@@ -2,7 +2,7 @@
 
 A CUDA backend for puggles. Its GPU kernel is written in Rust using [Rust-CUDA](https://github.com/Rust-GPU/Rust-CUDA). `CudaEvaluator` implements puggles' `BatchEvaluator` trait and computes in f64.
 
-> **Status:** written against Rust-CUDA commit `3a82c35`, but **never compiled or run**. It was written on an Apple M3, and Rust-CUDA doesn't support macOS. The first build will probably need small API fixes.
+> **Status:** written against Rust-CUDA commit `3a82c35`. It was written on an Apple M3, where Rust-CUDA doesn't build, and later fixed and run on an NVIDIA L4 (Linux). Other GPUs, Windows and newer Rust-CUDA revisions are untested.
 
 ## Requirements
 - Linux or Windows

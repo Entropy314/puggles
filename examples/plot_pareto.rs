@@ -1,3 +1,4 @@
+#![allow(clippy::ptr_arg)] // fn-pointer objectives take &Vec<f64>
 //! Interactive plots and the dashboard from Rust.
 //!
 //!   cargo run --release --features plot --example plot_pareto            # write HTML files

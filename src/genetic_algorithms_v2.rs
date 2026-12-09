@@ -12,11 +12,13 @@ use rand::SeedableRng;
 
 /// Controls how fitness evaluations and population operations are parallelized.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Default)]
 pub enum ExecutionMode {
     /// Single-threaded execution. Best for cheap objective functions or small populations.
     Sequential,
     /// Multi-threaded via rayon. Automatically scales to available CPU cores.
     /// Good default for most workloads.
+    #[default]
     MultiThreaded,
     /// GPU-accelerated evaluation (requires objective function compiled to GPU kernel).
     /// Falls back to MultiThreaded if GPU is unavailable. More generally: evaluate through the
@@ -28,11 +30,6 @@ pub enum ExecutionMode {
     Auto,
 }
 
-impl Default for ExecutionMode {
-    fn default() -> Self {
-        ExecutionMode::MultiThreaded
-    }
-}
 
 /// Wall-clock seconds the last generation spent in each phase — where the time goes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -103,6 +100,7 @@ fn apply_batch_outputs(population: &mut [Solution], idx: &[usize], outputs: Vec<
 
 /// Rayon's per-generation fork/join cost, used by `Auto` to discount the threaded projection.
 // ponytail: a fixed constant measured on an M3; calibrate per machine if Auto picks threads too eagerly.
+type GpuBatchFn<'a> = dyn Fn(&Vec<Vec<f64>>) -> Vec<Vec<f64>> + 'a;
 const PAR_OVERHEAD_S: f64 = 50e-6;
 
 /// The `Auto` probe: evaluate up to 8 unevaluated solutions sequentially to time the CPU
@@ -195,7 +193,7 @@ pub(crate) fn evaluate_population_shared(
     population: &mut Vec<Solution>,
     problem: &Problem,
     execution_mode: ExecutionMode,
-    gpu_batch: Option<&dyn Fn(&Vec<Vec<f64>>) -> Vec<Vec<f64>>>,
+    gpu_batch: Option<&GpuBatchFn<'_>>,
 ) -> usize {
     // Batch path: call the batch objective once with all unevaluated solutions.
     if let EvalFn::Batch(batch_fn) = problem.eval_fn {
@@ -920,7 +918,7 @@ mod tests {
             variable_constraints: None,
             encoding: crate::core::Encoding::PerGene,
             eval_fn: EvalFn::Single(|x| vec![
-                x[0] * x[0] + x[1] as f64,
+                x[0] * x[0] + x[1],
                 (x[0] - 2.0).powi(2) + x[2],
             ]),
         }

@@ -57,18 +57,14 @@ impl Crossover for SimulatedBinaryCrossover {
         let mut child2 = parent2.clone();
         for (i, solution_type) in parent1.problem.solution_data_types.iter().enumerate() {
             let random_number: f64 = rng.gen();
-            match solution_type {
-                SolutionDataTypes::Real(real) => {
-                    if random_number < self.probability {
-                        let lower_bound = real.lower_bound.unwrap_or(f64::MIN);
-                        let upper_bound = real.upper_bound.unwrap_or(f64::MAX);
-                        let (c1, c2) = self.sbx_crossover(child1.solution[i], child2.solution[i], lower_bound, upper_bound, rng);
-                        child1.solution[i] = c1;
-                        child2.solution[i] = c2;
-                        }
-                    }
-            _ => {}
-
+            if let SolutionDataTypes::Real(real) = solution_type {
+            if random_number < self.probability {
+                let lower_bound = real.lower_bound.unwrap_or(f64::MIN);
+                let upper_bound = real.upper_bound.unwrap_or(f64::MAX);
+                let (c1, c2) = self.sbx_crossover(child1.solution[i], child2.solution[i], lower_bound, upper_bound, rng);
+                child1.solution[i] = c1;
+                child2.solution[i] = c2;
+                }
             }
         }
 
@@ -426,6 +422,12 @@ pub struct CrossoverManager {
     default_binary_crossover: Box<dyn Crossover + Send>,
     /// Used instead of the per-type operators when the problem uses permutation encoding.
     permutation_crossover: Box<dyn Crossover + Send>,
+}
+
+impl Default for CrossoverManager {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl CrossoverManager {

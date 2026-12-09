@@ -1,3 +1,7 @@
+// Objective functions are plain `fn(&Vec<f64>) -> Vec<f64>` pointers (the public `EvalFn` type), so
+// `&Vec` can't become `&[f64]` without a breaking API change.
+#![allow(clippy::ptr_arg)]
+
 pub mod genetic_algorithms_v2;
 pub mod nsga3;
 

@@ -245,3 +245,20 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
     ga.run(400)
     for s in ga.get_archive():
         assert s.objectives[0] == pytest.approx(float(data @ np.array(s.variables)), abs=1e-2)
+
+
+def test_bad_problem_configuration_raises_instead_of_aborting():
+    reals = [pg.Real(0.0, 1.0)] * 3
+    kw = dict(number_of_objectives=2, objective_function=zdt1, direction=[-1, -1])
+    # solution_length disagrees with the gene types
+    with pytest.raises(ValueError):
+        pg.Problem(solution_length=5, solution_data_types=reals, **kw)
+    # bounds without operands (half a constraint configuration)
+    with pytest.raises(ValueError):
+        pg.Problem(solution_length=3, solution_data_types=reals, objective_constraints=[1.0, None], **kw)
+    # constraint list the wrong length
+    with pytest.raises(ValueError):
+        pg.Problem(
+            solution_length=3, solution_data_types=reals,
+            objective_constraints=[1.0], constraint_operands=["<"], **kw,
+        )

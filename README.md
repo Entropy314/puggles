@@ -170,7 +170,8 @@ Pass an [`ExecutionMode`](src/genetic_algorithms_v2.rs) to `NSGAII::new`:
 | --- | --- |
 | `Sequential` | Single-threaded CPU |
 | `MultiThreaded` | All CPU cores via Rayon (**default**) |
-| `GPU` | GPU via a wgpu compute shader — see below |
+| `GPU` | The attached device evaluator: a wgpu compute shader (see below) or any `BatchEvaluator` such as `RowScanEvaluator` |
+| `Auto` | Times a few real evaluations on the first generation and picks the cheapest of the above; `execution_info()` says what it chose and why |
 
 Because `GPU` can silently fall back to CPU (feature off, or no evaluator attached) and a batch objective bypasses per-solution parallelism, ask the optimizer what it will *actually* do:
 
@@ -195,13 +196,42 @@ let mut ga = NSGAII::new(problem, 200, ExecutionMode::GPU)
 ga.run(50_000);
 ```
 
-On construction the evaluator prints the selected adapter to stderr (`puggles: GPU = ...`), so you can confirm a real device is in use. GPU applies only to single-objective-function problems (`EvalFn::Single`); batch problems always run their batch closure on the CPU.
+On construction the evaluator prints the selected adapter to stderr (`puggles: GPU = ...`), so you can confirm a real device is in use. GPU applies only to single-objective-function problems (`EvalFn::Single`); batch problems always run their batch closure on the CPU. A CPU software renderer (e.g. llvmpipe) is detected and reported by `is_software_renderer()` rather than silently timed as a GPU.
+
+---
+
+## Objectives that scan a large dataset
+
+When an objective reads a whole dataset (returns, call logs, sensor history), evaluating one solution at a time streams the data once per solution: at 1 GB and a population of 100, that is ~90 GB of memory traffic per generation. A *map-reduce* evaluator reads each row once per generation and updates every solution's accumulator while the row is in cache. Both versions implement [`BatchEvaluator`](src/core.rs) and attach with `with_batch_evaluator`:
+
+| Evaluator | Where | Notes |
+| --- | --- | --- |
+| [`RowScanEvaluator`](src/row_scan.rs) | CPU, Rayon over blocks of rows | f64, no feature flag. You write `prepare` / `kernel` / `finish` closures. |
+| `GpuEvaluator::new_blocking_with_data(..).with_partials(blocks, k, finish)` | GPU (`gpu` feature) | A WGSL kernel writes one partial sum per row block; sums are combined in f64. f32 arithmetic on the device. |
+
+```rust
+use puggles::row_scan::RowScanEvaluator;
+
+let scan = RowScanEvaluator::new(
+    data,                                   // row-major rows × cols, f64
+    cols,
+    1,                                      // sums kept per solution
+    |x: &[f64]| x.to_vec(),                 // prepare: once per solution per generation
+    |x, row, acc| acc[0] += dist2(x, row),  // kernel: one row's contribution
+    move |s| vec![s[0] / rows as f64],      // finish: sums -> objectives
+);
+let mut ga = NSGAII::new(problem, 100, ExecutionMode::GPU).with_batch_evaluator(scan);
+```
+
+On a 1 GB dataset this ran 9–11× faster than the per-solution path on 8 cores, and the GPU version ~25× faster; at 1 KB the GPU's dispatch overhead makes it *slower* than the CPU, so use `ExecutionMode::Auto` if the size varies. Methodology and numbers: `sandbox/benchmarks_datasets.md`. For a backend in another crate (e.g. CUDA), implement `BatchEvaluator` yourself — see [`puggles-cuda/`](puggles-cuda/).
 
 ---
 
 ## Built-in benchmark objectives
 
 [`benchmark_objective_functions`](src/benchmark_objective_functions.rs) ships standard test functions usable directly as objectives: `parabloid_5`, `parabloid_5_loc`, `parabloid_hyper_5`, `simple_objective`, `xyz_objective`, and `dtlz1`–`dtlz7` (note `dtlz4` takes an extra `alpha` argument, so wrap it in a closure to use as an objective).
+
+> **Not the textbook DTLZ.** These return `n - 1` objectives for `n` variables and fix `k = n - 5`, so they need `n >= 6` and their fronts differ from published DTLZ results. Use them for smoke tests; for comparisons against the literature, write the standard definition inline (as `sandbox/bench_dtlz.py` does).
 
 ```rust
 use puggles::benchmark_objective_functions::dtlz2;

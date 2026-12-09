@@ -9,6 +9,9 @@ use std::sync::Arc;
 /// multi-objective work, so a `Solution` clone allocates nothing for them (genes stay a `Vec`).
 pub type ObjVec = SmallVec<[f64; 4]>;
 
+/// A decision-variable constraint `g(x) <= 0`; see [`Problem::variable_constraints`].
+pub type VariableConstraint = fn(&Vec<f64>) -> f64;
+
 /// An invalid-configuration error from a `try_new` constructor.
 ///
 /// The panicking `new` constructors are thin wrappers over these, so Rust callers can keep the
@@ -97,7 +100,7 @@ pub struct Problem {
     /// Decision-variable constraints `g(x) <= 0` (feasible when `<= 0`). Each violated
     /// `g` adds one to `constraint_violation`, so feasible solutions dominate infeasible
     /// ones just like the objective-bound constraints. `None` = unconstrained.
-    pub variable_constraints: Option<Vec<fn(&Vec<f64>) -> f64>>,
+    pub variable_constraints: Option<Vec<VariableConstraint>>,
     /// How the solution vector is structured. Defaults to [`Encoding::PerGene`]; set
     /// [`Encoding::Permutation`] via [`Problem::with_permutation_encoding`] for ordering
     /// problems (TSP, scheduling).

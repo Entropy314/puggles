@@ -393,10 +393,10 @@ mod tests {
         let child_solution_2 = mutation.mutate(&parent, 3, &mut test_rng()); // Real mutation
         let child_solution_3 = mutation.mutate(&parent, 4, &mut test_rng()); // Real mutation
 
-        assert!(child_solution_0 >= -2000.0 && child_solution_0 <= 2000.0);
-        assert!(child_solution_1 >= -100.0 && child_solution_1 <= 1000.0);
-        assert!(child_solution_2 >= -100.0 && child_solution_2 <= 1000.0);
-        assert!(child_solution_3 >= -100.0 && child_solution_3 <= 1000.0);
+        assert!((-2000.0..=2000.0).contains(&child_solution_0));
+        assert!((-100.0..=1000.0).contains(&child_solution_1));
+        assert!((-100.0..=1000.0).contains(&child_solution_2));
+        assert!((-100.0..=1000.0).contains(&child_solution_3));
         // assert new solution is mutated
         assert!(child_solution_0 != parent.solution[1]);
         assert!(child_solution_1 != parent.solution[2]);
@@ -417,10 +417,10 @@ mod tests {
         let child_solution_2 = mutation.mutate(&parent, 3, &mut test_rng()); // Real mutation
         let child_solution_3 = mutation.mutate(&parent, 4, &mut test_rng()); // Real mutation
 
-        assert!(child_solution_0 >= -2000.0 && child_solution_0 <= 2000.0);
-        assert!(child_solution_1 >= -100.0 && child_solution_1 <= 1000.0);
-        assert!(child_solution_2 >= -100.0 && child_solution_2 <= 1000.0);
-        assert!(child_solution_3 >= -100.0 && child_solution_3 <= 1000.0);
+        assert!((-2000.0..=2000.0).contains(&child_solution_0));
+        assert!((-100.0..=1000.0).contains(&child_solution_1));
+        assert!((-100.0..=1000.0).contains(&child_solution_2));
+        assert!((-100.0..=1000.0).contains(&child_solution_3));
         // assert new solution is mutated
         assert!(child_solution_0 != parent.solution[1]);
         assert!(child_solution_1 != parent.solution[2]);
@@ -441,10 +441,10 @@ mod tests {
         let child_solution_2 = mutation.mutate(&parent, 3, &mut test_rng()); // Real mutation
         let child_solution_3 = mutation.mutate(&parent, 4, &mut test_rng()); // Real mutation
 
-        assert!(child_solution_0 >= -2000.0 && child_solution_0 <= 2000.0);
-        assert!(child_solution_1 >= -100.0 && child_solution_1 <= 1000.0);
-        assert!(child_solution_2 >= -100.0 && child_solution_2 <= 1000.0);
-        assert!(child_solution_3 >= -100.0 && child_solution_3 <= 1000.0);
+        assert!((-2000.0..=2000.0).contains(&child_solution_0));
+        assert!((-100.0..=1000.0).contains(&child_solution_1));
+        assert!((-100.0..=1000.0).contains(&child_solution_2));
+        assert!((-100.0..=1000.0).contains(&child_solution_3));
         // assert new solution is mutated
         assert!(child_solution_0 != parent.solution[1]);
         assert!(child_solution_1 != parent.solution[2]);

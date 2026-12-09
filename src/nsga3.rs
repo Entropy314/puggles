@@ -26,7 +26,7 @@ use std::time::Instant;
 /// non-negative coordinates summing to 1, on a grid of `divisions` steps. For `m`
 /// objectives the count is C(m + divisions - 1, divisions).
 pub fn das_dennis(m: usize, divisions: usize) -> Vec<Vec<f64>> {
-    fn rec(m: usize, idx: usize, left: usize, div: usize, point: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+    fn rec(m: usize, idx: usize, left: usize, point: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
         if idx == m - 1 {
             point[idx] = left;
             out.push(point.clone());
@@ -34,12 +34,12 @@ pub fn das_dennis(m: usize, divisions: usize) -> Vec<Vec<f64>> {
         }
         for i in 0..=left {
             point[idx] = i;
-            rec(m, idx + 1, left - i, div, point, out);
+            rec(m, idx + 1, left - i, point, out);
         }
     }
     let mut out = Vec::new();
     let mut point = vec![0usize; m];
-    rec(m, 0, divisions, divisions, &mut point, &mut out);
+    rec(m, 0, divisions, &mut point, &mut out);
     out.into_iter()
         .map(|p| p.iter().map(|&v| v as f64 / divisions as f64).collect())
         .collect()
@@ -90,7 +90,7 @@ impl NSGAIII {
         let mutation_manager = MutationManager::new(n);
         let reference_points = das_dennis(m, divisions);
         let population_size = if population_size == 0 {
-            (reference_points.len() + 3) / 4 * 4
+            reference_points.len().div_ceil(4) * 4
         } else {
             population_size
         };

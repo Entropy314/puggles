@@ -30,6 +30,37 @@ them in step.
 - If the core and add-on versions don't match, the core issues a `RuntimeWarning` and falls
   back to calling the dashboard as a plain Python callback.
 
+### Large-data evaluation
+
+For objectives that scan a dataset, evaluating one solution at a time reads the data once per
+solution. These paths read it once per generation for the whole population.
+
+- **Rust:**
+  - `core::BatchEvaluator` trait and `NSGAII/NSGAIII::with_batch_evaluator`: attach any device
+    backend. It takes precedence over `with_gpu_evaluator`.
+  - `row_scan::RowScanEvaluator`: CPU map-reduce over a row-major `f64` dataset
+    (`prepare` / `kernel` / `finish` closures, Rayon over row blocks).
+  - `GpuEvaluator::with_partials(blocks, k, finish)`: GPU map-reduce. A WGSL kernel writes one
+    partial sum per row block and the CPU combines them in f64 (`core::reduce_partials`).
+  - `ExecutionMode::Auto`: times a few real evaluations (and the attached device evaluator once)
+    and picks the cheapest of sequential, multithreaded and device. `execution_info()` reports
+    the choice.
+  - The GPU evaluator detects CPU software renderers (`is_software_renderer()`) instead of
+    silently timing them as a GPU.
+- **Python:**
+  - `Problem(batch_numpy=True)` hands the population to the batch objective as one `(P, n)`
+    float64 array.
+  - `Problem(objective_cfunc=..., cfunc_data=...)` runs a Numba `@cfunc` objective with the GIL
+    released, so every Rayon thread calls it directly. `puggles.jit(f)` builds one from a plain
+    function.
+  - `GpuProblem(data=..., partial_blocks=..., partials_per_solution=..., finish=...)` exposes
+    the GPU map-reduce mode.
+- **`puggles-cuda/`:** an unpublished, standalone CUDA backend (`CudaEvaluator`, Rust-CUDA
+  kernels, f64) that implements `BatchEvaluator`.
+- Measured on a 1 GB dataset (Apple M3): the row scan is 9–11x faster than the per-solution
+  path and the GPU ~25x. The GPU loses to the CPU at 1 KB. Results are in
+  `sandbox/benchmarks_datasets.md` and `sandbox/benchmarks_ems.md`.
+
 ### Optimizers
 
 - `run_with(max_nfe, |ga| -> bool)` on `NSGAII` and `NSGAIII` observes or steers every
@@ -66,6 +97,15 @@ them in step.
 - **Python:**
   - Results move into `Solution` objects instead of being copied.
   - Objective trampolines take the callable registry lock only for the lookup.
+
+### Docs and tooling
+
+- `benchmark_objective_functions::dtlz1`–`dtlz7` are documented as non-standard: they return
+  `n - 1` objectives and need at least 6 variables. They were not changed.
+- The GUIDE's batch-evaluation example now includes the `variable_constraints` and `encoding`
+  fields that `Problem` requires.
+- CI runs clippy with `-D warnings`. The crate is clippy-clean. Public objectives keep their
+  `fn(&Vec<f64>)` signature, so the `ptr_arg` lint is allowed crate-wide.
 
 ### Fixed
 

@@ -1,3 +1,10 @@
+//! Benchmark objective functions.
+//!
+//! **Caveat:** the `dtlz1`..`dtlz7` here are *not* the standard DTLZ definitions. They return
+//! `n - 1` objectives for `n` variables and hard-code `k = n - 5` distance variables, so they
+//! need `n >= 6`. For comparisons against published DTLZ results, use a standard implementation
+//! (see `sandbox/bench_dtlz.py`).
+
 use std::f64::consts::PI;
 
 pub fn parabloid_hyper_5(input: &Vec<f64>) -> Vec<f64> {
@@ -43,8 +50,8 @@ pub fn xyz_objective(input: &Vec<f64>) -> Vec<f64> {
     let x_squared = x * x;
     let y_squared = y * y; 
     let z_squared: f64 = z * z;
-    let v1 = &x_squared + &y_squared;
-    let v2: f64 = &x_squared - &y_squared - &z_squared;
+    let v1 = x_squared + y_squared;
+    let v2: f64 = x_squared - y_squared - z_squared;
     let result = vec![v1, v2];
     result 
 }
@@ -54,8 +61,8 @@ pub fn dtlz1(input: &Vec<f64>) -> Vec<f64> {
     let k = n - 5;
     let g = 100.0 * (k as f64 + input.iter().skip(n - k).map(|&x| (x - 0.5) * (x - 0.5) - (20.0 * PI * (x - 0.5)).cos()).sum::<f64>());
     let mut f = vec![0.5 * (1.0 + g); n - 1];
-    for i in 0..(n - 1) {
-        f[i] = 0.5 * (1.0 + g) * input.iter().take(n - i - 1).product::<f64>();
+    for (i, fi) in f.iter_mut().enumerate() {
+        *fi = 0.5 * (1.0 + g) * input.iter().take(n - i - 1).product::<f64>();
     }
     f
 }
@@ -130,9 +137,7 @@ pub fn dtlz7(input: &Vec<f64>) -> Vec<f64> {
     let k = n - 5;
     let g = 1.0 + 9.0 * input.iter().skip(n - k).sum::<f64>() / k as f64;
     let mut f = vec![0.0; n - 1];
-    for i in 0..(n - 1) {
-        f[i] = input[i];
-    }
+    f.copy_from_slice(&input[..n - 1]);
     let h = (n - 1) as f64 - f.iter().map(|&x| x / (1.0 + g) * (1.0 + (2.0 * PI * x).sin())).sum::<f64>();
     f.push((1.0 + g) * h);
     f

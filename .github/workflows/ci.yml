@@ -36,7 +36,7 @@ jobs:
         env:
           PUGGLES_NO_BROWSER: "1"
       - name: Clippy
-        run: cargo clippy --all-targets --features plot,recorder-abi
+        run: cargo clippy --all-targets --features plot,recorder-abi -- -D warnings
 
   python:
     name: python bindings
