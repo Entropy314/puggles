@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-bench_dtlz.py — DTLZ2 (3-objective) NSGA-II 5-way comparison.
+bench_dtlz.py — DTLZ2 (3-objective) 5-way comparison: NSGA-II, plus NSGA-III in puggles and pymoo.
 
 Libraries: puggles (py) / pymoo / platypus / DEAP / puggles (native Rust).
 Metrics (computed uniformly with pymoo indicators against the true DTLZ2 front):
@@ -26,7 +26,7 @@ from pymoo.indicators.igd import IGD
 from pymoo.problems import get_problem
 from pymoo.util.ref_dirs import get_reference_directions
 
-N, M, POP, NFE, RUNS = 12, 3, 100, 20_000, 3
+N, M, POP, NFE, RUNS = 12, 3, 100, 20_000, 31  # 31: quality differences need the sample
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -100,8 +100,9 @@ def bench_puggles_py_nsga3():
     return summarize(times, hvs, igds)
 
 
-def bench_pymoo():
+def bench_pymoo(nsga3=False):
     from pymoo.algorithms.moo.nsga2 import NSGA2
+    from pymoo.algorithms.moo.nsga3 import NSGA3
     from pymoo.core.problem import Problem as _P
     from pymoo.optimize import minimize
 
@@ -123,8 +124,10 @@ def bench_pymoo():
 
     times, hvs, igds = [], [], []
     for _ in range(RUNS):
+        # NSGA-III aims for the same 91 reference points as puggles' divisions=12.
+        algorithm = NSGA3(ref_dirs=_REF_DIRS, pop_size=POP) if nsga3 else NSGA2(pop_size=POP)
         t0 = time.perf_counter()
-        res = minimize(DTLZ2P(), NSGA2(pop_size=POP), ("n_eval", NFE), verbose=False, seed=None)
+        res = minimize(DTLZ2P(), algorithm, ("n_eval", NFE), verbose=False, seed=None)
         times.append((time.perf_counter() - t0) * 1000)
         F = res.F if res.F is not None else np.empty((0, M))
         hv, igd = score(F); hvs.append(hv); igds.append(igd)
@@ -208,6 +211,7 @@ BENCHMARKS = [
     ("puggles (py)", bench_puggles_py),
     ("puggles-III (py)", bench_puggles_py_nsga3),
     ("pymoo", bench_pymoo),
+    ("pymoo-III", lambda: bench_pymoo(nsga3=True)),
     ("platypus", bench_platypus),
     ("DEAP", bench_deap),
 ]

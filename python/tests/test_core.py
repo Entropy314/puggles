@@ -220,8 +220,6 @@ struct Params { solution_length: u32, num_objectives: u32, pop_size: u32 }
 
 def test_gpu_problem_map_reduce_over_numpy_data():
     np = pytest.importorskip("numpy")
-    if not hasattr(pg, "GpuProblem"):
-        pytest.skip("built without the gpu feature")
     n, blocks = 300, 7
     data = (np.arange(n) % 7) * 0.25  # float64: converted to float32 on upload
     shader = _GPU_HEADER + """
@@ -239,12 +237,20 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
     try:
         p = pg.GpuProblem(n, 1, [pg.Real(0.0, 1.0)] * n, shader, direction=[-1],
                           data=data, partial_blocks=blocks, finish=lambda sums: [sums[0]])
-    except BaseException as e:  # no usable adapter panics inside wgpu
-        pytest.skip(f"no GPU adapter: {e}")
+    except RuntimeError as e:
+        if "no GPU adapter" not in str(e):
+            raise
+        pytest.skip(str(e))
     ga = pg.NSGAII(p, population_size=40, execution_mode="gpu", seed=3)
     ga.run(400)
     for s in ga.get_archive():
         assert s.objectives[0] == pytest.approx(float(data @ np.array(s.variables)), abs=1e-2)
+
+
+def test_gpu_problem_failure_is_a_runtime_error():
+    # No GPU (CI), or a GPU that rejects the shader: either way an ordinary exception.
+    with pytest.raises(RuntimeError, match="no GPU adapter|invalid GPU shader"):
+        pg.GpuProblem(1, 1, [pg.Real(0.0, 1.0)], _GPU_HEADER + "not a shader")
 
 
 def test_bad_problem_configuration_raises_instead_of_aborting():

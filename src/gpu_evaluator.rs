@@ -46,6 +46,7 @@
 /// - on the CPU, blocks are summed in f64 and `finish(&sums)` turns each solution's `k` sums
 ///   into its objectives (see [`crate::core::reduce_partials`]).
 
+use crate::core::ConfigError;
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
@@ -85,13 +86,14 @@ unsafe fn as_f32_slice(data: &[u8]) -> &[f32] {
 
 impl GpuEvaluator {
     /// Initialise the GPU evaluator synchronously (blocks on async wgpu init).
-    /// Panics if no compatible GPU adapter is found.
+    /// Panics if no compatible GPU adapter is found or the shader is invalid; use
+    /// [`try_new_blocking`](Self::try_new_blocking) to handle that as an error.
     pub fn new_blocking(
         shader_wgsl: &str,
         solution_length: usize,
         num_objectives: usize,
     ) -> Self {
-        pollster::block_on(Self::new_async(shader_wgsl, solution_length, num_objectives, &[]))
+        Self::new_blocking_with_data(shader_wgsl, solution_length, num_objectives, &[])
     }
 
     /// Like `new_blocking`, but uploads read-only `data` (f32) bound at `@group(0) @binding(3)`.
@@ -102,6 +104,18 @@ impl GpuEvaluator {
         num_objectives: usize,
         data: &[f32],
     ) -> Self {
+        Self::try_new_blocking(shader_wgsl, solution_length, num_objectives, data)
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Fallible constructor: an error means there is no usable GPU, or the shader doesn't match
+    /// the interface described in the module docs. Pass `&[]` for a shader that needs no `data`.
+    pub fn try_new_blocking(
+        shader_wgsl: &str,
+        solution_length: usize,
+        num_objectives: usize,
+        data: &[f32],
+    ) -> Result<Self, ConfigError> {
         pollster::block_on(Self::new_async(shader_wgsl, solution_length, num_objectives, data))
     }
 
@@ -110,7 +124,7 @@ impl GpuEvaluator {
         solution_length: usize,
         num_objectives: usize,
         data: &[f32],
-    ) -> Self {
+    ) -> Result<Self, ConfigError> {
         let instance = wgpu::Instance::default();
 
         let adapter = instance
@@ -120,7 +134,7 @@ impl GpuEvaluator {
                 force_fallback_adapter: false,
             })
             .await
-            .expect("No GPU adapter found. Ensure a wgpu-compatible GPU is available.");
+            .ok_or_else(|| ConfigError::new("no GPU adapter found (needs Vulkan, Metal or DirectX 12)"))?;
 
         let info = adapter.get_info();
         eprintln!("puggles: GPU = {} ({:?}, {:?})", info.name, info.device_type, info.backend);
@@ -137,7 +151,10 @@ impl GpuEvaluator {
             // Adapter limits, not wgpu's 128 MiB default, so large datasets can bind at binding 3.
             .request_device(&wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() }, None)
             .await
-            .expect("Failed to create wgpu device");
+            .map_err(|e| ConfigError::new(format!("could not open the GPU {}: {e}", info.name)))?;
+
+        // Without a scope, wgpu panics on a shader that doesn't compile or match the bindings.
+        device.push_error_scope(wgpu::ErrorFilter::Validation);
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("puggles_objective_shader"),
@@ -217,7 +234,11 @@ impl GpuEvaluator {
             cache: None,
         });
 
-        GpuEvaluator {
+        if let Some(e) = device.pop_error_scope().await {
+            return Err(ConfigError::new(format!("invalid GPU shader: {e}")));
+        }
+
+        Ok(GpuEvaluator {
             device,
             queue,
             pipeline,
@@ -228,7 +249,7 @@ impl GpuEvaluator {
             solution_length,
             num_objectives,
             partials: None,
-        }
+        })
     }
 
     /// Map-reduce mode (see the module docs): dispatch `blocks` workgroups, read back
@@ -392,6 +413,17 @@ struct Params { solution_length: u32, num_objectives: u32, pop_size: u32 };
 @group(0) @binding(2) var<uniform> params: Params;
 @group(0) @binding(3) var<storage, read> data: array<f32>;
 "#;
+
+    #[test]
+    #[ignore = "needs a GPU adapter"]
+    fn an_invalid_shader_is_an_error() {
+        let missing_brace = format!("{HEADER}@compute @workgroup_size(64) fn main() {{");
+        let no_main = format!("{HEADER}@compute @workgroup_size(64) fn other() {{}}");
+        for shader in [missing_brace, no_main] {
+            let error = GpuEvaluator::try_new_blocking(&shader, 1, 1, &[]).err().expect("must be rejected");
+            assert!(error.message().starts_with("invalid GPU shader"), "{error}");
+        }
+    }
 
     /// f = Σ_i x_i · data[i], once with the default one-thread-per-solution dispatch and once in
     /// partials mode (workgroup = block of i, thread = solution, blocks summed on the CPU).

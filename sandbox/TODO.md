@@ -1,7 +1,6 @@
 # TODO (benchmarks and GPU paths)
 
 ## Fix
-- [ ] `scripts/gcp/run_gpu.sh`: build the Python bindings with `--features gpu` (the L4 rerun had 22 `puggles-py-gpu` errors because it was built without it).
 - [ ] `scripts/gcp/run_gpu.sh`: stop using the Deep Learning image for wgpu rows; its server driver exposes no NVIDIA Vulkan ICD (only `llvmpipe`). Use plain Ubuntu 24.04 + `nvidia-driver-580-open` as in `run_vulkan.sh`, and build `puggles-cuda` there (or keep the DLVM only for CUDA rows).
 - [ ] Never `apt install libnvidia-gl-*-server` on a DLVM image: it pulled NVML 580.196 against the loaded 580.178 module and broke `nvidia-smi` until the VM was reset.
 - [ ] CubeCL does not detect the `llvmpipe` software renderer (puggles' own wgpu path does). Add the same check to `examples/bench_cubecl.rs` so its rows read "no GPU" instead of a fake 1.4 s at 1 GB.
@@ -19,6 +18,3 @@
 - [ ] f32 mode for the Rust-CUDA kernel, to test whether f64 explains PyTorch's win.
 - [ ] CPU-only 1 GB: puggles 8 threads is slower than pymoo + Numba (35 s vs 11 s on the L4 VM; 16.5 s vs 6.3 s on the M3). Route large CPU runs through a row-scan or batch path by default.
 - [ ] Tiny single-objective (1 KB): genetic_algorithm is ~3× faster than puggles. Look at per-run fixed cost.
-
-## Housekeeping
-- [ ] Open the PR for `fast-eval-paths` (local commits only, nothing pushed).

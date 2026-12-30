@@ -80,8 +80,9 @@ pymoo's NSGA-III. The exact maximum is 0.807.
   their fronts (native Rust objectives only; the GIL would serialize Python callables).
 - **Reproducible runs** — `seed=42` fixes the initial population, crossover, mutation, and
   selection, so a run repeats exactly. Omit it for fresh randomness each time.
-- **GPU evaluation** via `GpuProblem` and a WGSL compute shader (experimental; build from source
-  with `--features gpu` — the PyPI wheels are CPU-only). `data=` binds an array to the shader;
+- **GPU evaluation** via `GpuProblem` and a WGSL compute shader (experimental). Included in the
+  wheels; it needs a GPU with a Vulkan, Metal or DirectX 12 driver, and raises `RuntimeError`
+  without one. `data=` binds an array to the shader;
   `partial_blocks=`, `partials_per_solution=` and `finish=` switch on map-reduce mode, which
   reads a large dataset once per generation instead of once per solution (see below)
 - **Clear errors** — invalid bounds or configuration raise `ValueError`, not a Rust panic.

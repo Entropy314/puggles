@@ -12,10 +12,10 @@ A multi-objective evolutionary optimization library written in Rust. Implements 
 
 ```toml
 [dependencies]
-puggles = "0.3"
+puggles = "0.4"
 # Optional features, all off by default:
-# puggles = { version = "0.3", features = ["plot"] }  # browser plots and a live dashboard (adds serde_json)
-# puggles = { version = "0.3", features = ["gpu"] }   # GPU evaluation via wgpu
+# puggles = { version = "0.4", features = ["plot"] }  # browser plots and a live dashboard (adds serde_json)
+# puggles = { version = "0.4", features = ["gpu"] }   # GPU evaluation via wgpu
 ```
 
 | Feature | Adds | Dependencies |
@@ -190,6 +190,7 @@ Build with `--features gpu` and attach a `GpuEvaluator` backed by a WGSL compute
 # // requires: features = ["gpu"]
 use puggles::gpu_evaluator::GpuEvaluator;
 
+// Panics without a usable GPU; `try_new_blocking` returns the error instead.
 let evaluator = GpuEvaluator::new_blocking(shader_wgsl, solution_length, num_objectives);
 let mut ga = NSGAII::new(problem, 200, ExecutionMode::GPU)
     .with_gpu_evaluator(evaluator);

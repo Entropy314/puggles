@@ -185,12 +185,13 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 """
 
 
-@pytest.mark.skipif(not hasattr(pg, "GpuProblem"), reason="built without the gpu feature")
 def test_gpu_problem_is_reported_as_gpu():
     try:
         problem = pg.GpuProblem(2, 2, [pg.Real(0.0, 1.0)] * 2, SPHERE_WGSL)
-    except BaseException as e:  # no adapter on this machine (pyo3 surfaces the panic)
-        pytest.skip(f"no usable GPU: {e}")
+    except RuntimeError as e:
+        if "no GPU adapter" not in str(e):
+            raise
+        pytest.skip(str(e))
     ga = pg.NSGAII(problem, population_size=20, execution_mode="gpu", seed=8)
     with pg.Dashboard(ga, open_browser=False) as dash:
         ga.run(400, callback=dash)

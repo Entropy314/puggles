@@ -6,7 +6,7 @@
     python dashboard_demo.py dtlz2-5 --gpu   # objectives in a WGSL shader on the GPU (NSGA-II)
 
 Needs the add-on: pip install "puggles[dashboard]"  (or build both: see python-dashboard/README.md).
---gpu needs the GPU build of the core:  maturin develop --release --features gpu -m python/Cargo.toml
+--gpu needs a GPU with a Vulkan, Metal or DirectX 12 driver.
 
 Ctrl+C exits once you're done exploring. Add --save run.pgrun.json.gz to keep the run, then
 replay it any time with `python -m puggles.dashboard run.pgrun.json.gz`.
@@ -110,9 +110,6 @@ def main():
         names = [f"f{i + 1}" for i in range(m)]
 
     if args.gpu:
-        if not hasattr(pg, "GpuProblem"):
-            raise SystemExit("this puggles was built without GPU support; rebuild it with:\n"
-                             "    maturin develop --release --features gpu")
         # The GPU evaluates whole generations at once, so it runs NSGA-II (NSGA-III evaluates
         # one solution at a time). There's no Python in the loop, so it runs at full speed.
         problem = pg.GpuProblem(

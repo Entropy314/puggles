@@ -123,7 +123,8 @@ mod tests {
     /// that from below and never exceeds it.
     #[test]
     fn hypervolume_matches_the_exact_integral() {
-        let curves: [(fn(f64) -> f64, f64); 2] =
+        type Curve = fn(f64) -> f64;
+        let curves: [(Curve, f64); 2] =
             [(|f| 1.0 - f.sqrt(), 1.21 - 1.0 / 3.0), (|f| 1.0 - f * f, 1.21 - 2.0 / 3.0)];
         for (f2, exact) in curves {
             let mut previous = 0.0;

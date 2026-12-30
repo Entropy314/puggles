@@ -69,9 +69,8 @@ multithreaded speed. Population snapshots are sampled to `max_points` (default 2
   - In Jupyter, a `Dashboard` as the last expression in a cell shows inline.
 
 `pg.show(ga)` opens a finished optimizer's front. The header shows where evaluations run: CPU
-threads, or the GPU and its device, with a live count of GPU evaluations. For GPU runs, build the
-core with `maturin develop --release --features gpu` and pass a `pg.GpuProblem`; see
-`examples/dashboard_demo.py --gpu`.
+threads, or the GPU and its device, with a live count of GPU evaluations. For GPU runs, pass a
+`pg.GpuProblem`; see `examples/dashboard_demo.py --gpu`.
 
 ## Replay from the command line
 

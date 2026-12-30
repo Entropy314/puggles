@@ -96,6 +96,9 @@ impl PyGpuProblem {
     ///     partials_per_solution: Partial sums per solution per block (map-reduce mode).
     ///     finish: `finish(sums: list[float]) -> list[float]` turns one solution's summed partials
     ///           into its objectives (called once per solution per generation).
+    ///
+    /// Raises:
+    ///     RuntimeError: There is no usable GPU, or the shader is invalid.
     #[new]
     #[pyo3(signature = (
         solution_length,
@@ -139,12 +142,13 @@ impl PyGpuProblem {
             ),
             None => None,
         };
-        let mut gpu = GpuEvaluator::new_blocking_with_data(
+        let mut gpu = GpuEvaluator::try_new_blocking(
             shader_wgsl,
             solution_length,
             number_of_objectives,
             data32.as_ref().map_or(&[][..], |a| a.as_slice().expect("contiguous")),
-        );
+        )
+        .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
         if let (Some(blocks), Some(finish)) = (partial_blocks, finish) {
             gpu = gpu.with_partials(blocks, partials_per_solution, move |sums| {
                 Python::attach(|py| {
@@ -161,7 +165,7 @@ impl PyGpuProblem {
         // Placeholder single-eval function — never called; GPU uses the batch trampoline.
         fn placeholder(_: &Vec<f64>) -> Vec<f64> { Vec::new() }
 
-        let mut problem = Problem::new(
+        let mut problem = Problem::try_new(
             solution_length,
             number_of_objectives,
             None,
@@ -169,7 +173,8 @@ impl PyGpuProblem {
             direction,
             data_types,
             placeholder,
-        );
+        )
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
         problem.eval_fn = EvalFn::Batch(gpu_batch_trampoline);
 
         let problem_id = GPU_ID_COUNTER.fetch_add(1, Ordering::Relaxed);

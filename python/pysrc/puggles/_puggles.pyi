@@ -62,8 +62,8 @@ class GpuProblem:
     """
     Optimization problem whose objective function runs on the GPU via a WGSL compute shader.
 
-    Only in builds with the ``gpu`` feature (``maturin develop --release --features gpu``); the
-    PyPI wheels are CPU-only, so check ``hasattr(puggles, "GpuProblem")``.
+    Needs a GPU with a Vulkan, Metal or DirectX 12 driver. Raises ``RuntimeError`` when there is
+    none, or when the shader is invalid.
 
     The shader binds, in ``@group(0)``:
       @binding(0)  var<storage, read>        solutions  : array<f32>  # flat input

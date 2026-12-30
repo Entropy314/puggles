@@ -1,7 +1,7 @@
 # puggles Benchmark Analysis
 
-> **Quality numbers under review (0.3.1).** Everything below was measured with 0.3.0 or earlier,
-> whose default mutation could only decrease a variable. That helps on problems whose optimum is at
+> **Quality numbers under review.** Everything below except §4 was measured before the 0.3.1 fixes,
+> when the default mutation could only decrease a variable. That helps on problems whose optimum is at
 > the lower bound, such as ZDT1. Hypervolume, IGD and best-fitness comparisons need a rerun; timings
 > are much less affected. See the [changelog](../CHANGELOG.md).
 
@@ -226,35 +226,32 @@ all libraries — native Rust ([`bench_dtlz.rs`](examples/bench_dtlz.rs)) and Py
 ([`bench_dtlz.py`](bench_dtlz.py)). (The library's built-in `dtlz2` couples its objective count to
 n and is *not* used here; the benchmark uses the standard M=3 form so fronts are comparable.)
 
-**Settings:** pop=100 · NFE=20,000 · 3 runs · 1 warm-up
+**Settings:** pop=100 · NFE=20,000 · 31 runs (native: 5 timed runs, one front scored) · puggles 0.4.0, Apple M3, 2026-12-30
 **Metrics — computed uniformly for every library** with pymoo's indicators against the true front:
-**HV** (hypervolume, ref point `[1.1,1.1,1.1]`, higher = better) and **IGD** (lower = better).
+**HV** (hypervolume, ref point `[1.1,1.1,1.1]`, higher = better; the exact front scores 0.807) and
+**IGD** (lower = better, against the 91 reference points both NSGA-III versions aim for). Means:
 
-| library | ms / run | ±std | HV ↑ | IGD ↓ |
-| --- | --- | --- | --- | --- |
-| **puggles-III (py)** | **109** | 4 | **0.731** | **0.021** |
-| **puggles (native)** | **56.4** | 0.3 | 0.6857 | 0.0739 |
-| **puggles (py)** | 104.1 | 1.2 | 0.6797 | 0.0772 |
-| pymoo | 460.0 | 21.1 | 0.7029 | 0.0716 |
-| platypus | 2549.4 | 4.4 | 0.7042 | 0.0733 |
-| DEAP | 1811.1 | 39.6 | 0.7043 | 0.0751 |
+| library | algorithm | ms / run | ±std | HV ↑ | IGD ↓ |
+| --- | --- | --- | --- | --- | --- |
+| **puggles (native)** | NSGA-II | **50.2** | 0.3 | 0.662 | 0.083 |
+| puggles (py) | NSGA-II | 85.0 | 12.2 | 0.659 | 0.084 |
+| pymoo | NSGA-II | 399.3 | 8.0 | 0.702 | 0.073 |
+| platypus | NSGA-II | 2153.6 | 31.3 | 0.700 | 0.073 |
+| DEAP | NSGA-II | 1540.1 | 13.1 | 0.701 | 0.073 |
+| puggles-III (py) | NSGA-III | 77.7 | 7.7 | 0.730 | 0.027 |
+| pymoo-III | NSGA-III | 452.0 | 8.1 | **0.743** | **0.002** |
 
-**Speed:** puggles's NSGA-II stays fastest — native **~6.5× faster than pymoo** and ~25–36× faster
-than platypus/DEAP; the Python-callable binding is still ~4.4× faster than pymoo.
+**Speed:** puggles is fastest with both algorithms. NSGA-II is ~8× faster than pymoo native and
+~4.7× from Python; NSGA-III from Python is ~5.8× faster than pymoo's. The objective is a plain
+Python function for puggles (py), platypus and DEAP, and vectorized NumPy for pymoo.
 
-**Quality — use NSGA-III for 3+ objectives, but pymoo's NSGA-III is better.** NSGA-II ranks a
-many-objective population by crowding distance, which diversifies poorly as objectives grow. The
-table above compares puggles' NSGA-III only with other libraries' NSGA-II, so an earlier version of
-this section wrongly said it wins outright. Like for like, with 0.3.1 (20,000 evaluations, median
-of 31 seeds, IGD against the 91 points both NSGA-III versions aim for):
-
-| algorithm | HV ↑ | IGD ↓ |
-| --- | --- | --- |
-| pymoo NSGA-III | **0.744** | **0.002** |
-| puggles NSGA-III | 0.729 | 0.023 |
-| pymoo NSGA-II | 0.702 | 0.073 |
-
-([`bench_dtlz.py`](bench_dtlz.py) row `puggles-III (py)`.)
+**Quality: pymoo finds better fronts with either algorithm.** For three or more objectives use
+NSGA-III: NSGA-II ranks by crowding distance, which spreads solutions poorly as objectives grow.
+- *NSGA-III:* pymoo's is better on both metrics; the cause has not been found yet. An earlier
+  version of this section compared puggles' NSGA-III only with other libraries' NSGA-II and wrongly
+  said it wins outright.
+- *NSGA-II:* the gap comes from default crossover settings. With pymoo's
+  (`sbx_probability=0.5, sbx_distribution_index=15`) puggles scores 0.702 as well.
 
 ---
 

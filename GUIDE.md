@@ -38,7 +38,7 @@ puggles is a Rust implementation of NSGA-II (Non-dominated Sorting Genetic Algor
 
 ```toml
 [dependencies]
-puggles = "0.3"
+puggles = "0.4"
 ```
 
 Everything beyond the optimizers is behind optional features, off by default:
@@ -49,7 +49,7 @@ Everything beyond the optimizers is behind optional features, off by default:
 | `gpu` | [`puggles::gpu_evaluator`](#gpu-acceleration): objectives in a WGSL compute shader | `wgpu`, `pollster` |
 
 ```toml
-puggles = { version = "0.3", features = ["plot", "gpu"] }
+puggles = { version = "0.4", features = ["plot", "gpu"] }
 ```
 
 (`recorder-abi` is internal: the native interface between the Python wheel and its dashboard add-on.)
@@ -538,7 +538,7 @@ let mut ga = NSGAII::new(Arc::clone(&problem), 200, ExecutionMode::GPU)
 ga.run(50_000);
 ```
 
-- `new_blocking` panics if no GPU adapter is available, and prints the selected adapter to stderr (`puggles: GPU = <name> (<type>, <backend>)`) — a reliable confirmation a real device is in use.
+- `new_blocking` panics if no GPU adapter is available or the shader is invalid; `try_new_blocking(shader, solution_length, num_objectives, &data)` returns a `ConfigError` instead. Both print the selected adapter to stderr (`puggles: GPU = <name> (<type>, <backend>)`) — a reliable confirmation a real device is in use.
 - GPU applies only to `EvalFn::Single` problems; batch problems always run their closure on the CPU.
 - Objective values are computed in `f32` on the GPU and returned as `f64`.
 - `new_blocking_with_data(shader, solution_length, num_objectives, &[f32])` also binds a read-only array at `@group(0) @binding(3)` (a covariance matrix, a lookup table, a dataset).
