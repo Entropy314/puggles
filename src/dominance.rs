@@ -3,15 +3,40 @@ use crate::core::{Problem, Solution};
 
 pub trait Dominance: Send + Sync {
     fn compare_solutions(&self, solution_1: &Solution, solution_2: &Solution) -> i32;
+
+    /// [`compare_solutions`](Self::compare_solutions) for two solutions known to have no NaN
+    /// objective: the sorts' inner loop, which can skip that check.
+    #[inline]
+    fn compare_without_nan(&self, solution_1: &Solution, solution_2: &Solution) -> i32 {
+        self.compare_solutions(solution_1, solution_2)
+    }
 }
 
 #[derive(Debug)]
 pub struct ParetoDominance;
 
+#[inline]
+fn has_nan(solution: &Solution) -> bool {
+    solution.objective_fitness_values.iter().any(|v| v.is_nan())
+}
+
 impl Dominance for ParetoDominance {
-    /// Returns -1 if solution_1 dominates, 1 if solution_2 dominates, 0 if non-dominated
+    /// Returns -1 if solution_1 dominates, 1 if solution_2 dominates, 0 if non-dominated.
+    /// A solution with a NaN objective loses to every solution without one.
     #[inline]
     fn compare_solutions(&self, solution_1: &Solution, solution_2: &Solution) -> i32 {
+        // NaN compares false with everything, which would read as a tie: an invalid solution
+        // could then dominate valid ones, and dominance would stop being transitive.
+        match (has_nan(solution_1), has_nan(solution_2)) {
+            (false, false) => self.compare_without_nan(solution_1, solution_2),
+            (true, true) => 0,
+            (true, false) => 1,
+            (false, true) => -1,
+        }
+    }
+
+    #[inline]
+    fn compare_without_nan(&self, solution_1: &Solution, solution_2: &Solution) -> i32 {
         let problem: &Problem = &solution_1.problem;
         let n_objectives = problem.number_of_objectives;
 
@@ -149,6 +174,28 @@ pub fn fast_non_dominated_sort<D: Dominance + ?Sized>(
     population: &[Solution],
     dominance: &D,
 ) -> Vec<Vec<usize>> {
+    let fronts = if population.iter().any(has_nan) {
+        // The sorts below need totally ordered objectives, so set NaN solutions aside: they are
+        // dominated by all the others and tie with each other, i.e. they are the last front.
+        let (nan, valid): (Vec<usize>, Vec<usize>) =
+            (0..population.len()).partition(|&i| has_nan(&population[i]));
+        let ranked: Vec<Solution> = valid.iter().map(|&i| population[i].clone()).collect();
+        let mut fronts = sort_ordered(&ranked, dominance);
+        fronts.iter_mut().flatten().for_each(|i| *i = valid[*i]);
+        fronts.push(nan);
+        fronts
+    } else {
+        sort_ordered(population, dominance)
+    };
+    // Every sort in every unit test is checked. Not a debug_assert: it is O(N²), and would slow
+    // down the debug builds of programs that use the crate.
+    #[cfg(test)]
+    tests::assert_valid_fronts(population, dominance, &fronts);
+    fronts
+}
+
+/// [`fast_non_dominated_sort`] for a population without NaN objectives.
+fn sort_ordered<D: Dominance + ?Sized>(population: &[Solution], dominance: &D) -> Vec<Vec<usize>> {
     if population.is_empty() {
         return Vec::new();
     }
@@ -230,7 +277,7 @@ fn ens_ss_fronts<D: Dominance + ?Sized>(population: &[Solution], dominance: &D) 
         for k in (0..fronts.len()).rev() {
             if fronts[k]
                 .iter()
-                .any(|&q| dominance.compare_solutions(&population[q], &population[p]) == -1)
+                .any(|&q| dominance.compare_without_nan(&population[q], &population[p]) == -1)
             {
                 target = k + 1;
                 break;
@@ -310,7 +357,7 @@ fn best_order_sort<D: Dominance + ?Sized>(population: &[Solution], dominance: &D
             for f in 0..comp[k].len() {
                 let dominated = comp[k][f]
                     .iter()
-                    .any(|&t| dominance.compare_solutions(&population[t], &population[s]) == -1);
+                    .any(|&t| dominance.compare_without_nan(&population[t], &population[s]) == -1);
                 if !dominated {
                     target = Some(f);
                     break;
@@ -729,6 +776,107 @@ mod tests {
                 "N={n:>5}  BOS {bos_us:>9.1} µs   ENS {ens_us:>9.1} µs   speedup {:.2}×",
                 ens_us / bos_us
             );
+        }
+    }
+
+    /// Fronts are right exactly when (a) nobody dominates a member of their own front and
+    /// (b) everyone after front 0 is dominated by someone in the front before.
+    ///
+    /// Why that is enough: by (b) a member of front k ends a chain of k dominators, so its true
+    /// rank is at least k. If some y in front j >= k dominated an x in front k, following (b)
+    /// down from y reaches a z in front k that also dominates x (dominance is transitive),
+    /// which (a) forbids. So its true rank is also at most k.
+    pub(super) fn assert_valid_fronts<D: Dominance + ?Sized>(pop: &[Solution], dom: &D, fronts: &[Vec<usize>]) {
+        let mut members: Vec<usize> = fronts.concat();
+        members.sort_unstable();
+        assert!(members.iter().copied().eq(0..pop.len()), "every solution belongs to exactly one front");
+        let beaten_by = |front: &[usize], x: usize| {
+            front.iter().any(|&y| y != x && dom.compare_solutions(&pop[y], &pop[x]) == -1)
+        };
+        for (k, front) in fronts.iter().enumerate() {
+            assert!(!front.is_empty(), "front {k} is empty");
+            for &x in front {
+                assert!(!beaten_by(front, x), "front {k} contains {x} and a solution that dominates it");
+                assert!(k == 0 || beaten_by(&fronts[k - 1], x), "{x} belongs before front {k}");
+            }
+        }
+    }
+
+    fn problem(m: usize, constrained: bool) -> Arc<Problem> {
+        let p = Problem::new(1, m, None, None, None,
+            vec![SolutionDataTypes::Real(Real::new(Some(0.), Some(1.)))], |x| x.clone());
+        Arc::new(if constrained { p.with_variable_constraints(vec![|_: &Vec<f64>| 0.0]) } else { p })
+    }
+
+    fn evaluated(problem: &Arc<Problem>, objectives: &[f64], violation: usize, magnitude: f64) -> Solution {
+        Solution {
+            problem: Arc::clone(problem),
+            solution: vec![0.0],
+            objective_fitness_values: objectives.into(),
+            constraint_values: smallvec![],
+            evaluated: true,
+            constraint_violation: violation,
+            constraint_violation_magnitude: magnitude,
+            feasible: violation == 0,
+        }
+    }
+
+    /// Every sort relies on dominance being a strict partial order. Checked on every triple of a
+    /// grid that includes ties, infinity and NaN, with and without constraints.
+    #[test]
+    fn dominance_is_a_strict_partial_order() {
+        for (m, constrained) in [(1, false), (2, false), (3, false), (1, true), (2, true)] {
+            let problem = problem(m, constrained);
+            let values = [0.0, 1.0, f64::INFINITY, f64::NAN];
+            let states: &[(usize, f64)] = if constrained { &[(0, 0.0), (1, 0.5), (1, 1.0), (2, 0.5)] } else { &[(0, 0.0)] };
+            let mut pop = Vec::new();
+            for code in 0..values.len().pow(m as u32) {
+                let objs: Vec<f64> = (0..m).map(|k| values[code / values.len().pow(k as u32) % values.len()]).collect();
+                pop.extend(states.iter().map(|&(v, mag)| evaluated(&problem, &objs, v, mag)));
+            }
+            let n = pop.len();
+            let show = |i: usize| format!("{:?}/{}", pop[i].objective_fitness_values, pop[i].constraint_violation);
+            let cmp: Vec<Vec<i32>> =
+                (0..n).map(|a| (0..n).map(|b| ParetoDominance.compare_solutions(&pop[a], &pop[b])).collect()).collect();
+            for a in 0..n {
+                assert_eq!(cmp[a][a], 0, "{} dominates itself", show(a));
+                for b in 0..n {
+                    assert_eq!(cmp[a][b], -cmp[b][a], "{} vs {} depends on the order", show(a), show(b));
+                    let nan = |i: usize| pop[i].objective_fitness_values.iter().any(|v| v.is_nan());
+                    assert!(!(nan(a) && !nan(b)) || cmp[a][b] == 1, "{} is not beaten by {}", show(a), show(b));
+                    for c in 0..n {
+                        assert!(cmp[a][b] != -1 || cmp[b][c] != -1 || cmp[a][c] == -1,
+                            "{} beats {} beats {}, but not transitively", show(a), show(b), show(c));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Certifies both sorts (ENS below 200 solutions or with constraints, Best-Order-Sort above)
+    /// and the single-objective path on random, tie-heavy populations.
+    #[test]
+    fn sorts_give_valid_fronts() {
+        use rand::rngs::SmallRng;
+        use rand::{Rng, SeedableRng};
+        let mut rng = SmallRng::seed_from_u64(11);
+        for n in [1, 2, 7, 60, 199, 200, 320] {
+            for m in 1..=4 {
+                for (constrained, nan_share) in [(false, 0.0), (true, 0.0), (false, 0.2), (true, 0.2), (false, 1.0)] {
+                    let problem = problem(m, constrained);
+                    let pop: Vec<Solution> = (0..n)
+                        .map(|_| {
+                            let mut objs: Vec<f64> = (0..m).map(|_| rng.gen_range(0..6) as f64).collect();
+                            if rng.gen::<f64>() < nan_share {
+                                objs[rng.gen_range(0..m)] = f64::NAN;
+                            }
+                            let v = if constrained { rng.gen_range(0..3) } else { 0 };
+                            evaluated(&problem, &objs, v, if v > 0 { rng.gen_range(1..4) as f64 } else { 0.0 })
+                        })
+                        .collect();
+                    fast_non_dominated_sort(&pop, &ParetoDominance); // certifies its own result
+                }
+            }
         }
     }
 }

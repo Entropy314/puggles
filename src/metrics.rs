@@ -117,4 +117,24 @@ mod tests {
         assert!(spacing(&front) < 1e-9);
         assert_eq!(spacing(&[vec![0.0, 0.0]]), 0.0);
     }
+
+    /// With reference point (1.1, 1.1) the whole ZDT1 front has hypervolume 1.21 - 1/3 and ZDT2
+    /// 1.21 - 2/3 (the reference box minus the area under the curve). A finite front approaches
+    /// that from below and never exceeds it.
+    #[test]
+    fn hypervolume_matches_the_exact_integral() {
+        let curves: [(fn(f64) -> f64, f64); 2] =
+            [(|f| 1.0 - f.sqrt(), 1.21 - 1.0 / 3.0), (|f| 1.0 - f * f, 1.21 - 2.0 / 3.0)];
+        for (f2, exact) in curves {
+            let mut previous = 0.0;
+            for n in [10, 100, 10_000] {
+                let front: Vec<Vec<f64>> =
+                    (0..=n).map(|i| i as f64 / n as f64).map(|f1| vec![f1, f2(f1)]).collect();
+                let hv = hypervolume_2d(&front, [1.1, 1.1]);
+                assert!(hv > previous && hv < exact, "{n} points: {hv} (exact {exact})");
+                previous = hv;
+            }
+            assert!(exact - previous < 1e-3, "10,000 points still {} short", exact - previous);
+        }
+    }
 }

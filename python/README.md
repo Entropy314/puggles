@@ -1,8 +1,8 @@
 # puggles
 
 Fast multi-objective evolutionary optimization for Python — **NSGA-II** and **NSGA-III**, with a
-Rust core. Roughly **7–8× faster than pymoo** and **20–30× faster than DEAP and platypus** at
-equal solution quality.
+Rust core. Roughly **7–8× faster than pymoo** and **20–30× faster than DEAP and platypus**.
+With the same operator settings, NSGA-II matches pymoo's solution quality.
 
 ```bash
 pip install puggles                  # the optimizers
@@ -46,13 +46,14 @@ to the same quality, so the difference is pure algorithm overhead.
 
 | library | ms / run | IGD |
 | --- | --- | --- |
-| **puggles** | **31.8** | 0.0051 |
+| **puggles** | **31.8** | 0.0050 |
 | pymoo | 215.4 | 0.0045 |
 | DEAP | 843.4 | 0.0048 |
 | platypus | 1062.1 | 0.0108 |
 
-On DTLZ2 (3 objectives), `NSGAIII` reaches **IGD 0.011** — the best of any library measured,
-against pymoo's 0.076.
+For 3 or more objectives use `NSGAIII`. On DTLZ2 with 3 objectives (20,000 evaluations, median of
+31 seeds) it reaches a hypervolume of 0.729, against 0.702 for pymoo's NSGA-II and 0.744 for
+pymoo's NSGA-III. The exact maximum is 0.807.
 
 ## Features
 
