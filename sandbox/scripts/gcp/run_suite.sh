@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# The public benchmark suite on a fresh, plain Ubuntu 24.04 VM: bash ~/run_suite.sh cpu|gpu [seeds, default 31]
+# The public benchmark suite on a fresh, plain Ubuntu 24.04 VM: bash ~/run_suite.sh cpu|gpu [seeds, default 31] [timing runs, default 11]
+# Quality needs 31 seeds for its significance tests. Times get no test and vary by a few percent, so 11 runs do.
 # Needs ~/puggles.tgz (see README.md). Safe to rerun: finished steps and runs are skipped, and it starts
 # itself again after a reboot or a Spot preemption. Logs: ~/setup.log, ~/tests.log, ~/bench.log.
 # Results: ~/results_*.json and ~/report.md. Ends with ~/DONE or ~/FAILED.
 set -euo pipefail
 kind=$1 seeds=${2:-31}
+runs=${3:-$((seeds < 11 ? seeds : 11))}
 exec 9>~/lock; flock -n 9 || { echo "already running"; exit 0; }
 exec > >(tee -a ~/setup.log) 2>&1
 rm -f ~/DONE ~/FAILED
 trap '[ -e ~/DONE ] || touch ~/FAILED' EXIT
 set -x
-echo "@reboot bash $HOME/run_suite.sh $kind $seeds" | crontab -
+echo "@reboot bash $HOME/run_suite.sh $kind $seeds $runs" | crontab -
 step() { [ -e ~/."step_$1" ] || { "${@:2}"; touch ~/."step_$1"; }; }
 
 # Background updates would disturb the timings.
@@ -57,16 +59,16 @@ suite() { "$python" bench_suite.py run "$@" >> ~/bench.log 2>&1; }
 large() { "$python" bench_datasets.py --out ~/results_large_"$kind".json --resume 1 "$@" >> ~/bench.log 2>&1; }
 if [ "$kind" = cpu ]; then
   suite quality --seeds "$seeds" --jobs "$(nproc)" --out ~/results_suite_cpu.json
-  suite overhead --seeds "$seeds" --out ~/results_suite_cpu.json
+  suite overhead --seeds "$runs" --timeout 120 --out ~/results_suite_cpu.json
   fast=puggles-py-scan,puggles-par,puggles-py-batch,puggles-py-numba,puggles-py-torch,puggles-py-jax,pymoo,pymoo-numba
-  large --sizes 1kb,1mb,10mb,100mb --runs "$seeds" --libs $fast,platypus,deap
-  large --sizes 1gb --runs "$seeds" --libs $fast
-  large --sizes 1gb --runs $((seeds < 5 ? seeds : 5)) --libs platypus,deap
-  "$python" bench_ems.py --sizes 1kb,1mb,10mb --runs "$seeds" --out ~/results_ems_cpu.json --resume 1 \
+  large --sizes 1kb,1mb,10mb,100mb --runs "$runs" --libs $fast,platypus,deap
+  large --sizes 1gb --runs "$runs" --libs $fast
+  large --sizes 1gb --runs $((runs < 5 ? runs : 5)) --libs platypus,deap
+  "$python" bench_ems.py --sizes 1kb,1mb,10mb --runs "$runs" --out ~/results_ems_cpu.json --resume 1 \
     --libs puggles-par,puggles-rowscan,puggles-py-batch,pymoo,platypus,deap >> ~/bench.log 2>&1
 else
-  suite gpu --seeds "$seeds" --out ~/results_suite_gpu.json
-  large --runs "$seeds" --libs puggles-py-scan-gpu,puggles-gpu,puggles-py-torch,puggles-py-scan,pymoo-numba
+  suite gpu --seeds "$runs" --out ~/results_suite_gpu.json
+  large --runs "$runs" --libs puggles-py-scan-gpu,puggles-gpu,puggles-py-torch,puggles-py-scan,pymoo-numba
 fi
 "$python" bench_suite.py report ~/results_*.json > ~/report.md
 crontab -r

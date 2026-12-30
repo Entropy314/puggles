@@ -92,7 +92,7 @@ OVERHEAD_LIBS = ["puggles", "puggles-builtin", "puggles-rust", "moors-rust", "py
 GPU_LIBS = ["puggles-gpu", "puggles-cpu", "evomo"]
 # population -> generations
 OVERHEAD_SIZES = {100: 100, 1_000: 50, 10_000: 20}
-GPU_SIZES = {1_000: 100, 10_000: 50, 50_000: 20}
+GPU_SIZES = {1_000: 100, 10_000: 50}  # at 50,000 EvoMO runs out of the L4's 22 GB and puggles needs over 5 minutes
 
 
 def jobs_for(suite, seeds):
@@ -791,7 +791,8 @@ def report(paths):
                 quality_report([r for r in records if r["status"] == "ok"], out)
             else:
                 timing_report(records, OVERHEAD_LIBS if suite == "overhead" else GPU_LIBS, out)
-            bad = collections.Counter((r["lib"], r["case"], r["status"]) for r in records if r["status"] != "ok")
+            bad = {(r["lib"], r["case"], f"over {r['wall_s']:.0f} s" if r["status"] == "timeout" else r["status"])
+                   for r in records if r["status"] != "ok"}
             if bad:
                 out.append("\nNot finished: " + ", ".join(f"{NAMES[lib]} on {case} ({status})" for (lib, case, status) in sorted(bad)) + ".")
     out.append("\n## Notes\n")
