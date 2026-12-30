@@ -10,7 +10,7 @@
 //! intercepts of the hyperplane through the extreme points, and ties between equally crowded
 //! reference directions are broken at random. Parents differ: the paper picks them at random, this
 //! uses NSGA-II's rank and crowding tournament. Over 31 seeds on 21 test problems that was
-//! significantly better on two (WFG1, WFG5) and worse on one (DTLZ6).
+//! significantly better on four (DTLZ1, C1-DTLZ1, WFG1, WFG5) and worse on none.
 
 use crate::core::{ConfigError, EvalFn, Problem, Solution};
 use crate::dominance::{crowding_distance, fast_non_dominated_sort, ParetoDominance};

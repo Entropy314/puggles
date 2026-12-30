@@ -53,11 +53,16 @@ NOTES = {
                "uses that SBX with Gaussian mutation (1/n, sigma 0.1). *Standard operators* passes SBX and polynomial "
                "mutation in from Python, which is slower, so it appears only in the quality tables. Both evaluate the surviving parents again in every "
                "generation, so for the same number of new solutions they call the objective about twice as often. "
-               "Infeasible solutions are dropped (their default); if the first population has no feasible one, which "
-               "is an error by default, they are kept instead.",
+               "Infeasible solutions are dropped (their default), which stops with an error if the first population has "
+               "no feasible one. Keeping them is no alternative, because survival then ignores constraints. So pymoors is "
+               "absent from problems where random points are rarely or never feasible.",
     "puggles": "puggles' NSGA-III picks parents by rank and crowding, as NSGA-II does. The paper and pymoo "
                "pick them at random. In a separate test (31 seeds, 21 problems) this was significantly better "
-               "on WFG1 and WFG5 and worse on DTLZ6.",
+               "on DTLZ1, C1-DTLZ1, WFG1 and WFG5 and worse on none.",
+    "pymoo": "pymoo's NSGA-II differs from puggles in two places. Its tournament compares dominance before crowding, "
+             "where puggles compares front rank, as in the paper. It also replaces duplicate children, which helps on "
+             "problems with two or three variables (BNH, TNK, Truss2D). With both set the same, the two libraries "
+             "were level on those three, and with only the tournament the same they were level on 36 of 40 (31 seeds).",
     "deap": "DEAP's NSGA-II and NSGA-III have no constraint handling, so DEAP is absent from constrained problems.",
     "pygmo": "pygmo's NSGA-II does not accept constraints, it has no NSGA-III, and PyPI has it for Linux only. "
              "Its crossover probability must be below 1, so it is 0.999.",
@@ -105,14 +110,21 @@ def jobs_for(suite, seeds):
             for pop, gens in sizes.items():
                 for lib in libs:
                     jobs.append(dict(case=f"{problem}-{alg}-{pop}", alg=alg, lib=lib, pop=pop, gens=gens, problem=problem, kw={}))
-    jobs = [dict(j, suite=suite, seed=s) for s in range(1, seeds + 1) for j in jobs if supported(j)]
+    jobs = [dict(j, suite=suite, seed=s) for s in range(1, seeds + 1) for j in jobs if supported(j)
+            and (j["lib"] != "pygmo" or sys.platform == "linux")]
     random.Random(0).shuffle(jobs)
     return sorted(jobs, key=lambda j: j["seed"])  # finish one seed of everything before the next
 
 
+# Constrained problems where 100 random points always include a feasible one. The others stop pymoors with an error.
+FEASIBLE_START = ("bnh", "tnk", "osy", "welded_beam", "truss2d", "carside", "c1dtlz3", "c3dtlz1")
+
+
 def supported(job):
+    if job["lib"].startswith("pymoors"):
+        return not constrained(job) or job["case"] in FEASIBLE_START
     if job["lib"] == "pygmo":
-        return sys.platform == "linux" and job["alg"] == "nsga2" and not constrained(job)
+        return job["alg"] == "nsga2" and not constrained(job)
     return job["lib"] != "deap" or not constrained(job)
 
 
@@ -342,14 +354,8 @@ def run_pymoors(p, job, standard=False):
         points = pymoors.DanAndDenisReferencePoints(math.comb(divisions(job["pop"], p.m) + p.m - 1, p.m - 1), p.m)
         algorithm = functools.partial(pymoors.Nsga3, reference_points=points)
     t = time.perf_counter()
-    try:
-        ga = algorithm(keep_infeasible=False, **settings)
-        ga.run()
-    except (pymoors.NoFeasibleIndividualsError, pymoors.InitializationError):  # nothing feasible to start from
-        p.evals, p.seconds, t = 0, 0.0, time.perf_counter()
-        cache.clear()
-        ga = algorithm(keep_infeasible=True, **settings)
-        ga.run()
+    ga = algorithm(keep_infeasible=False, **settings)  # the default; its survival step ignores constraints otherwise
+    ga.run()
     return time.perf_counter() - t, lambda: ga.population.genes
 
 
@@ -772,7 +778,7 @@ def report(paths):
             large_data_report(data, out)
             continue
         for suite, title in (("quality", "Solution quality"), ("overhead", "Optimizer overhead"), ("gpu", "Large populations")):
-            records = [r for r in data["records"] if r["suite"] == suite]
+            records = [r for r in data["records"] if r["suite"] == suite and supported(r)]
             if not records:
                 continue
             m, seeds = data["machines"][suite], len({r["seed"] for r in records})

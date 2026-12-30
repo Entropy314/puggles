@@ -12,8 +12,7 @@ release changes some signatures; see "Breaking changes" below.
 
 **Bug fixed from earlier versions:** the built-in `dtlz1`–`dtlz7` were not the published DTLZ
 functions, so results from them can't be compared with other libraries. They are now. Seeded
-NSGA-II runs on your own objectives give exactly the same results as in 0.4.0, except with
-`RowScanEvaluator` or several constraints (see "Fixed"). Seeded NSGA-III runs change.
+runs give different results than in 0.4.0, because parent selection changed (see "Fixed").
 
 ### Added
 
@@ -40,12 +39,19 @@ NSGA-II runs on your own objectives give exactly the same results as in 0.4.0, e
 
 ### Fixed
 
+- **Every solution competes for parenthood equally often.** Tournaments drew contestants with
+  replacement, so by chance about one solution in seven never competed in a generation. They now
+  go through shuffled passes over the population, as in the original NSGA-II code. Over 31 seeds,
+  NSGA-II's hypervolume is significantly better on 5 of 40 problems and worse on none. Against
+  pymoo's NSGA-II with the same operators it is now better on 1 and worse on 3 (BNH, TNK and
+  Truss2D, by less than 0.001); it used to be worse on 6.
 - **NSGA-III spreads its front as published.** It scaled objectives by the current range and always
   favoured the first of equally crowded reference directions. It now uses the paper's intercepts
-  and picks at random. Over 31 seeds on 21 three-objective problems, hypervolume is significantly
-  better on 9 (median on DTLZ5 0.184 → 0.193, C3-DTLZ1 0.18 → 0.29) and worse on 1 (DTLZ6, where
-  both are near 0). Against pymoo's NSGA-III with the same settings it is now better on 2, worse on
-  2 and not significantly different on 17; it used to be worse on 11.
+  and picks at random. Together with the tournament change, over 31 seeds on 21 three-objective
+  problems, hypervolume is significantly better on 10 (median on DTLZ5 0.184 → 0.193, C3-DTLZ1
+  0.18 → 0.26) and worse on 1 (WFG1). Against pymoo's NSGA-III with the same operators it is now
+  better on 4, worse on 2 (DTLZ2 by 0.0001, and WFG9) and not significantly different on 15; it
+  used to be worse on 11.
 - **Infeasible solutions are ranked by total violation,** as in the NSGA-II paper. The number of
   violated constraints used to come first. On 25 constrained test problems (31 seeds) neither rule
   was significantly better.

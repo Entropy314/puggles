@@ -1,4 +1,5 @@
-use rand::{Rng, SeedableRng};
+use rand::seq::SliceRandom;
+use rand::SeedableRng;
 use rand::rngs::SmallRng;
 
 /// Tournament selector that uses rank and crowding distance (NSGA-II style).
@@ -21,18 +22,27 @@ impl CrowdingTournamentSelector {
     /// Select `n` indices from population using rank and crowding distance arrays.
     /// `ranks[i]` is the non-domination front index (0 = best).
     /// `crowding[i]` is the crowding distance (higher = more diverse).
+    /// Contestants come from shuffled passes over the population, as in the original NSGA-II code:
+    /// nobody competes twice before everybody has competed once.
     pub fn select_indices(
         &mut self,
         n: usize,
         ranks: &[usize],
         crowding: &[f64],
     ) -> Vec<usize> {
-        let pop_len = ranks.len();
         let mut results = Vec::with_capacity(n);
+        let mut order: Vec<usize> = Vec::new();
+        let mut draw = || {
+            if order.is_empty() {
+                order.extend(0..ranks.len());
+                order.shuffle(&mut self.rng);
+            }
+            order.pop().expect("the population is not empty")
+        };
         for _ in 0..n {
-            let mut winner = self.rng.gen_range(0..pop_len);
+            let mut winner = draw();
             for _ in 1..self.tournament_size {
-                let challenger = self.rng.gen_range(0..pop_len);
+                let challenger = draw();
                 if crowding_compare(ranks[challenger], crowding[challenger], ranks[winner], crowding[winner]) {
                     winner = challenger;
                 }
@@ -67,6 +77,18 @@ mod tests {
         // All selected indices should be valid
         for &idx in &selected {
             assert!(idx < 5);
+        }
+    }
+
+    #[test]
+    fn everybody_competes_equally_often() {
+        // With all-different crowding, N binary tournaments over two passes: the best wins both of
+        // its tournaments and the worst none, whatever the seed.
+        let crowding: Vec<f64> = (0..50).map(f64::from).collect();
+        for seed in 0..200 {
+            let picked = CrowdingTournamentSelector::new(2, Some(seed)).select_indices(50, &[0; 50], &crowding);
+            assert_eq!(picked.iter().filter(|&&i| i == 49).count(), 2);
+            assert!(!picked.contains(&0));
         }
     }
 
