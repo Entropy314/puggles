@@ -128,8 +128,8 @@ print(best.objectives[0], [int(v) for v in best.variables])
 import numpy as np, puggles as pg
 
 # Minimize x² + y² and (x - 2)² + y² subject to x + y >= 1. No objective: we evaluate ourselves.
-problem = pg.Problem(2, 2, [pg.Real(-3.0, 3.0)] * 2, number_of_constraints=1)
-ga = pg.NSGAII(problem, population_size=100, seed=1)
+lab = pg.Problem(2, 2, [pg.Real(-3.0, 3.0)] * 2, number_of_constraints=1)
+ga = pg.NSGAII(lab, population_size=100, seed=1)
 while ga.nfe < 10_000:
     x, y = ga.ask().T                                    # (P, 2) array of solutions
     ga.tell(np.column_stack([x**2 + y**2, (x - 2)**2 + y**2, 1 - x - y]))   # objectives, constraint
