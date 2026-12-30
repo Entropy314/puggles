@@ -215,8 +215,9 @@ mod imp {
             direction: Some(vec![-1; n_obj]),
             solution_data_types: (0..N).map(|_| SolutionDataTypes::Real(Real::new(Some(0.0), Some(1.0)))).collect(),
             variable_constraints: None,
+            number_of_constraints: 0,
             encoding: puggles::core::Encoding::PerGene,
-            eval_fn: EvalFn::Single(unused_objective),
+            eval_fn: EvalFn::single(unused_objective),
         });
         let mut ga = NSGAII::new(problem, POP, ExecutionMode::GPU).with_seed(seed).with_batch_evaluator(eval);
         ga.run(nfe);

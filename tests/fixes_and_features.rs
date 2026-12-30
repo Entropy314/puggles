@@ -36,7 +36,7 @@ fn batch_problem(n_obj: usize) -> Problem {
         (0..3).map(|_| SolutionDataTypes::Real(Real::new(Some(0.0), Some(2.0)))).collect(),
         |x| vec![x.iter().sum(), 0.0],
     );
-    p.eval_fn = EvalFn::Batch(sum_batch);
+    p.eval_fn = EvalFn::batch(sum_batch);
     p
 }
 

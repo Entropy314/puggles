@@ -71,8 +71,9 @@ fn main() {
         direction: Some(vec![-1; M]),
         solution_data_types: types,
         variable_constraints: None,
+        number_of_constraints: 0,
         encoding: puggles::core::Encoding::PerGene,
-        eval_fn: EvalFn::Single(dtlz2),
+        eval_fn: EvalFn::single(dtlz2),
     });
 
     let seq = bench(&problem, ExecutionMode::Sequential);

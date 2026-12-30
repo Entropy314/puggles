@@ -212,8 +212,9 @@ fn half_configured_objective_constraints_are_rejected() {
         objective_constraint_operands: Some(vec![Some("<".to_string())]),
         direction: Some(vec![-1]),
         solution_data_types: vec![SolutionDataTypes::Real(Real::new(Some(0.0), Some(1.0)))],
-        eval_fn: puggles::core::EvalFn::Single(offset_sphere),
+        eval_fn: puggles::core::EvalFn::single(offset_sphere),
         variable_constraints: None,
+        number_of_constraints: 0,
         encoding: puggles::core::Encoding::PerGene,
     });
     Solution::new(problem).evaluate();

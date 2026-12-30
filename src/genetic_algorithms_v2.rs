@@ -2,7 +2,7 @@ use rayon::prelude::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
-use crate::core::{EvalFn, Problem, Solution};
+use crate::core::{ConfigError, EvalFn, Problem, Solution};
 use crate::genetic_operators::mutation::MutationManager;
 use crate::genetic_operators::crossover::CrossoverManager;
 use crate::genetic_operators::selectors::CrowdingTournamentSelector;
@@ -85,17 +85,34 @@ fn apply_batch_outputs(population: &mut [Solution], idx: &[usize], outputs: Vec<
         outputs.len(),
         idx.len()
     );
-    // Move each output in rather than cloning it.
-    for (&global, objectives) in idx.iter().zip(outputs) {
-        population[global].objective_fitness_values = objectives.into();
-        population[global].evaluated = true;
-        let cv = population[global].evaluate_constraints();
-        population[global].constraint_values = cv.into();
-        population[global].constraint_violation = population[global].calculate_constraint_violation();
-        population[global].constraint_violation_magnitude =
-            population[global].calculate_constraint_violation_magnitude();
-        population[global].feasible = population[global].is_feasible();
+    for (&i, row) in idx.iter().zip(outputs) {
+        population[i].set_outputs(row);
     }
+}
+
+/// `ask`'s answer: the variables of the solutions waiting to be evaluated.
+pub(crate) fn unevaluated_solutions(population: &[Solution]) -> Vec<Vec<f64>> {
+    population.iter().filter(|s| !s.evaluated).map(|s| s.solution.clone()).collect()
+}
+
+/// `tell`'s input, checked before anything is stored: one row per solution that `ask` returned,
+/// each with the problem's objectives and constraints. Returns how many were stored.
+pub(crate) fn store_told(population: &mut [Solution], outputs: Vec<Vec<f64>>) -> Result<usize, ConfigError> {
+    let idx = unevaluated_indices(population);
+    let Some(&first) = idx.first() else {
+        return Err(ConfigError::new("tell() without a pending ask()"));
+    };
+    let width = population[first].problem.number_of_outputs();
+    if outputs.len() != idx.len() || outputs.iter().any(|row| row.len() != width) {
+        return Err(ConfigError::new(format!(
+            "tell() needs one row of {width} value(s) (objectives, then constraints) for each of the {} \
+             solutions that ask() returned, in the same order",
+            idx.len()
+        )));
+    }
+    let told = idx.len();
+    apply_batch_outputs(population, &idx, outputs);
+    Ok(told)
 }
 
 /// Rayon's per-generation fork/join cost, used by `Auto` to discount the threaded projection.
@@ -196,7 +213,7 @@ pub(crate) fn evaluate_population_shared(
     gpu_batch: Option<&GpuBatchFn<'_>>,
 ) -> usize {
     // Batch path: call the batch objective once with all unevaluated solutions.
-    if let EvalFn::Batch(batch_fn) = problem.eval_fn {
+    if let EvalFn::Batch(batch_fn) = &problem.eval_fn {
         let idx = unevaluated_indices(population);
         if idx.is_empty() {
             return 0;
@@ -270,6 +287,8 @@ pub struct NSGAII {
     ranks: Vec<usize>,
     crowding_distances: Vec<f64>,
     generation_times: GenerationTimes,
+    /// Offspring returned by [`ask`](Self::ask) and not yet told.
+    offspring: Vec<Solution>,
     /// Optional GPU evaluator. When set and execution_mode == GPU, population evaluation
     /// is offloaded to the GPU via wgpu compute shaders.
     #[cfg(feature = "gpu")]
@@ -309,6 +328,7 @@ impl NSGAII {
             ranks: Vec::new(),
             crowding_distances: Vec::new(),
             generation_times: GenerationTimes::default(),
+            offspring: Vec::new(),
             #[cfg(feature = "gpu")]
             gpu_evaluator: None,
             batch_evaluator: None,
@@ -507,6 +527,8 @@ impl NSGAII {
         self.population = state.population.into_iter().map(|r| r.into_solution(Arc::clone(problem))).collect();
         self.archive = state.archive.into_iter().map(|r| r.into_solution(Arc::clone(problem))).collect();
         self.nfe = AtomicUsize::new(state.nfe);
+        self.ranks.clear(); // they described the previous population
+        self.offspring.clear();
     }
 
     /// The execution path population evaluation will *actually* take, which can
@@ -576,6 +598,69 @@ impl NSGAII {
     /// Passing `self.population_size` is equivalent to a full iteration.
     /// Used by `run()` to honour the NFE budget without overshoot.
     pub fn iterate_n(&mut self, max_offspring: usize) {
+        let mut offspring = self.vary(max_offspring);
+        let started = Instant::now();
+        self.evaluate_population(&mut offspring);
+        self.generation_times.evaluation = started.elapsed().as_secs_f64();
+        self.survive(offspring);
+    }
+
+    /// The next solutions to evaluate yourself, instead of handing the objective to `run`: first
+    /// the starting population, then each generation's offspring (at most `max_solutions`, and
+    /// never more than the population size). Report their values with [`tell`](Self::tell).
+    ///
+    /// Asking again before telling returns the same solutions. The problem's own objective is
+    /// never called.
+    ///
+    /// ```
+    /// use puggles::{core::*, gatypes::*, genetic_algorithms_v2::*};
+    /// use std::sync::Arc;
+    ///
+    /// let types = vec![SolutionDataTypes::Real(Real::new(Some(-1.0), Some(1.0))); 3];
+    /// let problem = Problem::new(3, 1, None, None, None, types, |_| unreachable!("evaluated outside"));
+    /// let mut ga = NSGAII::new(Arc::new(problem), 20, ExecutionMode::Sequential).with_seed(1);
+    /// while ga.get_nfe() < 2_000 {
+    ///     let solutions = ga.ask(2_000 - ga.get_nfe());
+    ///     let outputs = solutions.iter().map(|x| vec![x.iter().map(|v| v * v).sum()]).collect();
+    ///     ga.tell(outputs).unwrap();
+    /// }
+    /// assert!(ga.get_archive()[0].objective_fitness_values[0] < 1e-2);
+    /// ```
+    pub fn ask(&mut self, max_solutions: usize) -> Vec<Vec<f64>> {
+        if self.population.is_empty() {
+            self.initialize();
+        }
+        let waiting = unevaluated_solutions(&self.population);
+        if !waiting.is_empty() {
+            return waiting;
+        }
+        if self.offspring.is_empty() {
+            self.offspring = self.vary(max_solutions.min(self.population_size));
+        }
+        unevaluated_solutions(&self.offspring)
+    }
+
+    /// Report the outputs (objectives, then constraints) of the solutions [`ask`](Self::ask)
+    /// returned, in the same order, and complete the generation. On an error nothing is stored,
+    /// so the call can be repeated.
+    pub fn tell(&mut self, outputs: Vec<Vec<f64>>) -> Result<(), ConfigError> {
+        let told = if self.offspring.is_empty() {
+            let told = store_told(&mut self.population, outputs)?;
+            self.assign_fitness();
+            told
+        } else {
+            let told = store_told(&mut self.offspring, outputs)?;
+            let offspring = std::mem::take(&mut self.offspring);
+            self.survive(offspring);
+            told
+        };
+        self.nfe.fetch_add(told, Ordering::Relaxed);
+        self.update_archive();
+        Ok(())
+    }
+
+    /// Select parents and create `max_offspring` unevaluated children.
+    fn vary(&mut self, max_offspring: usize) -> Vec<Solution> {
         let started = Instant::now();
         // Ranks/crowding are refreshed by environmental_selection each generation (standard
         // NSGA-II: parent selection reuses the combined-sort ranks). Only sort here when
@@ -610,18 +695,17 @@ impl NSGAII {
             }
         }
 
-        let varied = Instant::now();
-        self.evaluate_population(&mut offspring);
-        let evaluated = Instant::now();
+        self.generation_times.variation = started.elapsed().as_secs_f64();
+        offspring
+    }
 
+    /// Keep the best `population_size` of the population and its evaluated `offspring`.
+    fn survive(&mut self, offspring: Vec<Solution>) {
+        let started = Instant::now();
         let mut combined = std::mem::take(&mut self.population);
         combined.extend(offspring);
         self.population = self.environmental_selection(combined, self.population_size);
-
-        let t = &mut self.generation_times;
-        t.variation = (varied - started).as_secs_f64();
-        t.evaluation = (evaluated - varied).as_secs_f64();
-        t.selection = evaluated.elapsed().as_secs_f64();
+        self.generation_times.selection = started.elapsed().as_secs_f64();
     }
 
     /// Time spent in each phase of the most recent generation.
@@ -633,6 +717,7 @@ impl NSGAII {
     /// `run`, `run_timed`, and `run_until_converged` — archiving here is what makes a budget
     /// smaller than the population still return results instead of an empty archive.
     fn prime(&mut self) {
+        self.offspring.clear(); // asked for but never told
         if self.population.is_empty() {
             self.initialize();
         }
@@ -782,22 +867,8 @@ impl NSGAII {
     /// initial population is deterministic under a fixed seed (generation is cheap —
     /// a few hundred random vectors — so parallelizing it wasn't buying anything).
     pub fn initialize(&mut self) {
-        let problem = Arc::clone(&self.problem);
-        let mut pop = Vec::with_capacity(self.population_size);
-        for _ in 0..self.population_size {
-            let solution = problem.generate_solution(&mut self.rng);
-            pop.push(Solution {
-                problem: Arc::clone(&problem),
-                solution,
-                objective_fitness_values: Default::default(),
-                constraint_values: Default::default(),
-                evaluated: false,
-                constraint_violation: 0,
-                constraint_violation_magnitude: 0.0,
-                feasible: false,
-            });
-        }
-        self.population = pop;
+        self.population =
+            (0..self.population_size).map(|_| Solution::random(Arc::clone(&self.problem), &mut self.rng)).collect();
     }
 
     pub fn evaluate_population(&mut self, population: &mut Vec<Solution>) {
@@ -864,8 +935,9 @@ mod tests {
             direction: Some(vec![-1]),
             solution_data_types: vec![SolutionDataTypes::Real(Real::new(Some(-1.0), Some(1.0)))],
             variable_constraints: None,
+            number_of_constraints: 0,
             encoding: crate::core::Encoding::PerGene,
-            eval_fn: EvalFn::Single(record_evaluation_thread),
+            eval_fn: EvalFn::single(record_evaluation_thread),
         }
     }
 
@@ -898,8 +970,9 @@ mod tests {
                 SolutionDataTypes::Real(Real::new(Some(-10.0), Some(10.0))),
             ],
             variable_constraints: None,
+            number_of_constraints: 0,
             encoding: crate::core::Encoding::PerGene,
-            eval_fn: EvalFn::Single(parabloid_5_loc),
+            eval_fn: EvalFn::single(parabloid_5_loc),
         }
     }
 
@@ -916,8 +989,9 @@ mod tests {
                 SolutionDataTypes::BitBinary(BitBinary::new()),
             ],
             variable_constraints: None,
+            number_of_constraints: 0,
             encoding: crate::core::Encoding::PerGene,
-            eval_fn: EvalFn::Single(|x| vec![
+            eval_fn: EvalFn::single(|x| vec![
                 x[0] * x[0] + x[1],
                 (x[0] - 2.0).powi(2) + x[2],
             ]),
@@ -939,8 +1013,9 @@ mod tests {
                 SolutionDataTypes::Real(Real::new(Some(10.0), Some(1000.0))),
             ],
             variable_constraints: None,
+            number_of_constraints: 0,
             encoding: crate::core::Encoding::PerGene,
-            eval_fn: EvalFn::Single(|x| vec![x.iter().sum()]),
+            eval_fn: EvalFn::single(|x| vec![x.iter().sum()]),
         }
     }
 
@@ -1072,8 +1147,9 @@ mod tests {
                 SolutionDataTypes::Real(Real::new(Some(-1.0), Some(1.0))),
             ],
             variable_constraints: None,
+            number_of_constraints: 0,
             encoding: crate::core::Encoding::PerGene,
-            eval_fn: EvalFn::Batch(|batch| batch.iter().map(|x| vec![x.iter().sum::<f64>()]).collect()),
+            eval_fn: EvalFn::batch(|batch| batch.iter().map(|x| vec![x.iter().sum::<f64>()]).collect()),
         });
         let ga = NSGAII::new(batch_problem, 10, ExecutionMode::MultiThreaded);
         assert_eq!(ga.effective_mode(), ExecutionMode::Sequential);
@@ -1101,8 +1177,8 @@ mod tests {
         impl crate::core::BatchEvaluator for Mock {
             fn evaluate_batch(&self, solutions: &[Vec<f64>]) -> Vec<Vec<f64>> {
                 self.1.fetch_add(solutions.len(), Ordering::Relaxed);
-                let EvalFn::Single(f) = self.0.eval_fn else { unreachable!() };
-                solutions.iter().map(f).collect()
+                let EvalFn::Single(f) = &self.0.eval_fn else { unreachable!() };
+                solutions.iter().map(|x| f(x)).collect()
             }
             fn device_description(&self) -> String {
                 "mock".into()
@@ -1132,7 +1208,7 @@ mod tests {
 
         // Expensive objective (~0.1-1 ms/eval): threads win when there is more than one core.
         let mut slow_problem = setup_multi_objective_problem();
-        slow_problem.eval_fn = EvalFn::Single(|x| {
+        slow_problem.eval_fn = EvalFn::single(|x| {
             let mut a = 0.0f64;
             for i in 0..200_000 {
                 a += (x[0].abs() + i as f64).sqrt();

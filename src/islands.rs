@@ -106,8 +106,9 @@ mod tests {
                 .map(|_| SolutionDataTypes::Real(Real::new(Some(0.0), Some(1.0))))
                 .collect(),
             variable_constraints: None,
+            number_of_constraints: 0,
             encoding: Encoding::PerGene,
-            eval_fn: EvalFn::Single(|x| {
+            eval_fn: EvalFn::single(|x| {
                 let f1 = x[0];
                 let g = 1.0 + 9.0 / 3.0 * x[1..].iter().sum::<f64>();
                 vec![f1, g * (1.0 - (f1 / g).sqrt())]

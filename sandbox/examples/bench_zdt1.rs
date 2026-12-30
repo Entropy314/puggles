@@ -166,8 +166,9 @@ fn main() {
         direction: Some(vec![-1, -1]),
         solution_data_types: real_types(0.0, 1.0),
         variable_constraints: None,
+        number_of_constraints: 0,
         encoding: puggles::core::Encoding::PerGene,
-        eval_fn: EvalFn::Single(zdt1),
+        eval_fn: EvalFn::single(zdt1),
     });
 
     println!("# pop={POP}  NFE={NFE}  5 runs  IGD lower=better");
@@ -196,8 +197,9 @@ fn main() {
         direction: Some(vec![-1, -1]),
         solution_data_types: real_types(-1.0, 1.0),
         variable_constraints: None,
+        number_of_constraints: 0,
         encoding: puggles::core::Encoding::PerGene,
-        eval_fn: EvalFn::Single(expensive_obj),
+        eval_fn: EvalFn::single(expensive_obj),
     });
 
     println!("# pop={POP}  NFE={NFE}  3 runs  (timing only; IGD not applicable)");

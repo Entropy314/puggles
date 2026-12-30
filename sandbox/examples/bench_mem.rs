@@ -66,7 +66,8 @@ fn main() {
         solution_length: N, number_of_objectives: 2,
         objective_constraint: None, objective_constraint_operands: None,
         direction: Some(vec![-1, -1]), solution_data_types: types,
-        variable_constraints: None, eval_fn: EvalFn::Single(portfolio),
+        variable_constraints: None,
+        number_of_constraints: 0, eval_fn: EvalFn::single(portfolio),
         encoding: puggles::core::Encoding::PerGene,
     });
 

@@ -454,15 +454,16 @@ mod tests {
                 SolutionDataTypes::Real(Real::new(Some(0.), Some(100.))),
             ],
             variable_constraints: None,
+            number_of_constraints: 0,
             encoding: crate::core::Encoding::PerGene,
-            eval_fn: EvalFn::Single(parabloid_5),
+            eval_fn: EvalFn::single(parabloid_5),
         });
 
         let mut sol1 = Solution {
             problem: Arc::clone(&problem),
             solution: vec![10.0, 10.0, 10.0, 10.0, 10.0],
             objective_fitness_values: smallvec![],
-            constraint_values: smallvec![],
+            constraint_values: smallvec![], returned_constraints: Default::default(),
             constraint_violation: 0,
             constraint_violation_magnitude: 0.0,
             feasible: false,
@@ -472,7 +473,7 @@ mod tests {
             problem: Arc::clone(&problem),
             solution: vec![1.0, 1.0, 1.0, 1.0, 1.0],
             objective_fitness_values: smallvec![],
-            constraint_values: smallvec![],
+            constraint_values: smallvec![], returned_constraints: Default::default(),
             constraint_violation: 0,
             constraint_violation_magnitude: 0.0,
             feasible: false,
@@ -502,15 +503,16 @@ mod tests {
                 SolutionDataTypes::Real(Real::new(Some(0.), Some(100.))),
             ],
             variable_constraints: None,
+            number_of_constraints: 0,
             encoding: crate::core::Encoding::PerGene,
-            eval_fn: EvalFn::Single(parabloid_5),
+            eval_fn: EvalFn::single(parabloid_5),
         });
 
         let mut sol1 = Solution {
             problem: Arc::clone(&problem),
             solution: vec![10.0, 10.0, 10.0, 10.0, 10.0],
             objective_fitness_values: smallvec![],
-            constraint_values: smallvec![],
+            constraint_values: smallvec![], returned_constraints: Default::default(),
             constraint_violation: 0,
             constraint_violation_magnitude: 0.0,
             feasible: false,
@@ -520,7 +522,7 @@ mod tests {
             problem: Arc::clone(&problem),
             solution: vec![1.0, 1.0, 1.0, 1.0, 1.0],
             objective_fitness_values: smallvec![],
-            constraint_values: smallvec![],
+            constraint_values: smallvec![], returned_constraints: Default::default(),
             constraint_violation: 0,
             constraint_violation_magnitude: 0.0,
             feasible: false,
@@ -547,8 +549,9 @@ mod tests {
                 SolutionDataTypes::Real(Real::new(Some(0.), Some(100.))),
             ],
             variable_constraints: None,
+            number_of_constraints: 0,
             encoding: crate::core::Encoding::PerGene,
-            eval_fn: EvalFn::Single(|x| vec![x[0], x[1]]),
+            eval_fn: EvalFn::single(|x| vec![x[0], x[1]]),
         });
 
         // sol1 is better on obj0, sol2 is better on obj1 => non-dominated
@@ -556,7 +559,7 @@ mod tests {
             problem: Arc::clone(&problem),
             solution: vec![1.0, 10.0],
             objective_fitness_values: smallvec![1.0, 10.0],
-            constraint_values: smallvec![],
+            constraint_values: smallvec![], returned_constraints: Default::default(),
             constraint_violation: 0,
             constraint_violation_magnitude: 0.0,
             feasible: true,
@@ -566,7 +569,7 @@ mod tests {
             problem: Arc::clone(&problem),
             solution: vec![10.0, 1.0],
             objective_fitness_values: smallvec![10.0, 1.0],
-            constraint_values: smallvec![],
+            constraint_values: smallvec![], returned_constraints: Default::default(),
             constraint_violation: 0,
             constraint_violation_magnitude: 0.0,
             feasible: true,
@@ -590,20 +593,21 @@ mod tests {
                 SolutionDataTypes::Real(Real::new(Some(0.), Some(100.))),
             ],
             variable_constraints: None,
+            number_of_constraints: 0,
             encoding: crate::core::Encoding::PerGene,
-            eval_fn: EvalFn::Single(|x| vec![x[0], x[1]]),
+            eval_fn: EvalFn::single(|x| vec![x[0], x[1]]),
         });
 
         let population = vec![
             // Front 0: Pareto-optimal
-            Solution { problem: Arc::clone(&problem), solution: vec![1.0, 5.0], objective_fitness_values: smallvec![1.0, 5.0], constraint_values: smallvec![], constraint_violation: 0, constraint_violation_magnitude: 0.0, feasible: true, evaluated: true },
-            Solution { problem: Arc::clone(&problem), solution: vec![5.0, 1.0], objective_fitness_values: smallvec![5.0, 1.0], constraint_values: smallvec![], constraint_violation: 0, constraint_violation_magnitude: 0.0, feasible: true, evaluated: true },
+            Solution { problem: Arc::clone(&problem), solution: vec![1.0, 5.0], objective_fitness_values: smallvec![1.0, 5.0], constraint_values: smallvec![], returned_constraints: Default::default(), constraint_violation: 0, constraint_violation_magnitude: 0.0, feasible: true, evaluated: true },
+            Solution { problem: Arc::clone(&problem), solution: vec![5.0, 1.0], objective_fitness_values: smallvec![5.0, 1.0], constraint_values: smallvec![], returned_constraints: Default::default(), constraint_violation: 0, constraint_violation_magnitude: 0.0, feasible: true, evaluated: true },
             // Front 1: dominated by front 0
-            Solution { problem: Arc::clone(&problem), solution: vec![3.0, 6.0], objective_fitness_values: smallvec![3.0, 6.0], constraint_values: smallvec![], constraint_violation: 0, constraint_violation_magnitude: 0.0, feasible: true, evaluated: true },
+            Solution { problem: Arc::clone(&problem), solution: vec![3.0, 6.0], objective_fitness_values: smallvec![3.0, 6.0], constraint_values: smallvec![], returned_constraints: Default::default(), constraint_violation: 0, constraint_violation_magnitude: 0.0, feasible: true, evaluated: true },
             // Front 1: dominated by front 0
-            Solution { problem: Arc::clone(&problem), solution: vec![6.0, 3.0], objective_fitness_values: smallvec![6.0, 3.0], constraint_values: smallvec![], constraint_violation: 0, constraint_violation_magnitude: 0.0, feasible: true, evaluated: true },
+            Solution { problem: Arc::clone(&problem), solution: vec![6.0, 3.0], objective_fitness_values: smallvec![6.0, 3.0], constraint_values: smallvec![], returned_constraints: Default::default(), constraint_violation: 0, constraint_violation_magnitude: 0.0, feasible: true, evaluated: true },
             // Front 2: dominated by front 1
-            Solution { problem: Arc::clone(&problem), solution: vec![10.0, 10.0], objective_fitness_values: smallvec![10.0, 10.0], constraint_values: smallvec![], constraint_violation: 0, constraint_violation_magnitude: 0.0, feasible: true, evaluated: true },
+            Solution { problem: Arc::clone(&problem), solution: vec![10.0, 10.0], objective_fitness_values: smallvec![10.0, 10.0], constraint_values: smallvec![], returned_constraints: Default::default(), constraint_violation: 0, constraint_violation_magnitude: 0.0, feasible: true, evaluated: true },
         ];
 
         let fronts = fast_non_dominated_sort(&population, &ParetoDominance);
@@ -627,14 +631,15 @@ mod tests {
                 SolutionDataTypes::Real(Real::new(Some(0.), Some(100.))),
             ],
             variable_constraints: None,
+            number_of_constraints: 0,
             encoding: crate::core::Encoding::PerGene,
-            eval_fn: EvalFn::Single(|x| vec![x[0], x[1]]),
+            eval_fn: EvalFn::single(|x| vec![x[0], x[1]]),
         });
 
         let population = vec![
-            Solution { problem: Arc::clone(&problem), solution: vec![1.0, 5.0], objective_fitness_values: smallvec![1.0, 5.0], constraint_values: smallvec![], constraint_violation: 0, constraint_violation_magnitude: 0.0, feasible: true, evaluated: true },
-            Solution { problem: Arc::clone(&problem), solution: vec![3.0, 3.0], objective_fitness_values: smallvec![3.0, 3.0], constraint_values: smallvec![], constraint_violation: 0, constraint_violation_magnitude: 0.0, feasible: true, evaluated: true },
-            Solution { problem: Arc::clone(&problem), solution: vec![5.0, 1.0], objective_fitness_values: smallvec![5.0, 1.0], constraint_values: smallvec![], constraint_violation: 0, constraint_violation_magnitude: 0.0, feasible: true, evaluated: true },
+            Solution { problem: Arc::clone(&problem), solution: vec![1.0, 5.0], objective_fitness_values: smallvec![1.0, 5.0], constraint_values: smallvec![], returned_constraints: Default::default(), constraint_violation: 0, constraint_violation_magnitude: 0.0, feasible: true, evaluated: true },
+            Solution { problem: Arc::clone(&problem), solution: vec![3.0, 3.0], objective_fitness_values: smallvec![3.0, 3.0], constraint_values: smallvec![], returned_constraints: Default::default(), constraint_violation: 0, constraint_violation_magnitude: 0.0, feasible: true, evaluated: true },
+            Solution { problem: Arc::clone(&problem), solution: vec![5.0, 1.0], objective_fitness_values: smallvec![5.0, 1.0], constraint_values: smallvec![], returned_constraints: Default::default(), constraint_violation: 0, constraint_violation_magnitude: 0.0, feasible: true, evaluated: true },
         ];
 
         let front = vec![0, 1, 2];
@@ -702,8 +707,9 @@ mod tests {
                 direction: Some(vec![-1; m]),
                 solution_data_types: vec![SolutionDataTypes::Real(Real::new(Some(0.), Some(1.)))],
                 variable_constraints: None,
+                number_of_constraints: 0,
                 encoding: crate::core::Encoding::PerGene,
-                eval_fn: EvalFn::Single(|x| x.clone()),
+                eval_fn: EvalFn::single(|x| x.clone()),
             });
             let pop: Vec<Solution> = (0..n)
                 .map(|_| {
@@ -712,7 +718,7 @@ mod tests {
                         problem: Arc::clone(&problem),
                         solution: vec![0.0],
                         objective_fitness_values: objs.into(),
-                        constraint_values: smallvec![],
+                        constraint_values: smallvec![], returned_constraints: Default::default(),
                         evaluated: true,
                         constraint_violation: 0,
                         constraint_violation_magnitude: 0.0,
@@ -746,15 +752,16 @@ mod tests {
                 direction: Some(vec![-1; m]),
                 solution_data_types: vec![SolutionDataTypes::Real(Real::new(Some(0.), Some(1.)))],
                 variable_constraints: None,
+                number_of_constraints: 0,
                 encoding: crate::core::Encoding::PerGene,
-                eval_fn: EvalFn::Single(|x| x.clone()),
+                eval_fn: EvalFn::single(|x| x.clone()),
             });
             let pop: Vec<Solution> = (0..n)
                 .map(|_| Solution {
                     problem: Arc::clone(&problem),
                     solution: vec![0.0],
                     objective_fitness_values: (0..m).map(|_| rng.gen::<f64>()).collect(),
-                    constraint_values: smallvec![],
+                    constraint_values: smallvec![], returned_constraints: Default::default(),
                     evaluated: true,
                     constraint_violation: 0,
                     constraint_violation_magnitude: 0.0,
@@ -813,7 +820,7 @@ mod tests {
             problem: Arc::clone(problem),
             solution: vec![0.0],
             objective_fitness_values: objectives.into(),
-            constraint_values: smallvec![],
+            constraint_values: smallvec![], returned_constraints: Default::default(),
             evaluated: true,
             constraint_violation: violation,
             constraint_violation_magnitude: magnitude,

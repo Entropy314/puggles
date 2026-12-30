@@ -316,8 +316,9 @@ mod tests {
                 SolutionDataTypes::Real(Real::new(Some(-100.0), Some(1000.0))),
             ],
             variable_constraints: None,
+            number_of_constraints: 0,
             encoding: crate::core::Encoding::PerGene,
-            eval_fn: EvalFn::Single(|x| vec![x.iter().sum()]),
+            eval_fn: EvalFn::single(|x| vec![x.iter().sum()]),
         }
     }
 
@@ -326,7 +327,7 @@ mod tests {
             problem,
             solution: vec![1.0, 10.0, 10.0, 10.0, 10.0],
             objective_fitness_values: Default::default(),
-            constraint_values: Default::default(),
+            constraint_values: Default::default(), returned_constraints: Default::default(),
             constraint_violation: 0,
             constraint_violation_magnitude: 0.0,
             feasible: false,

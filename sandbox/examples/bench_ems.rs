@@ -252,8 +252,9 @@ fn problem() -> Arc<Problem> {
         direction: Some(vec![-1; 3]),
         solution_data_types: (0..SITES).map(|_| SolutionDataTypes::Real(Real::new(Some(0.0), Some(1.0)))).collect(),
         variable_constraints: None,
+        number_of_constraints: 0,
         encoding: puggles::core::Encoding::PerGene,
-        eval_fn: EvalFn::Single(objective_fn),
+        eval_fn: EvalFn::single(objective_fn),
     })
 }
 

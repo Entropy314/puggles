@@ -10,9 +10,11 @@
 //! simplification), not the full achievement-scalarizing hyperplane-intercept method.
 //! Good enough for typical use; swap in exact intercepts if a benchmark needs it.
 
-use crate::core::{EvalFn, Problem, Solution};
+use crate::core::{ConfigError, EvalFn, Problem, Solution};
 use crate::dominance::{crowding_distance, fast_non_dominated_sort, ParetoDominance};
-use crate::genetic_algorithms_v2::{evaluate_routed, ExecutionInfo, ExecutionMode, GenerationTimes};
+use crate::genetic_algorithms_v2::{
+    evaluate_routed, store_told, unevaluated_solutions, ExecutionInfo, ExecutionMode, GenerationTimes,
+};
 use crate::genetic_operators::crossover::CrossoverManager;
 use crate::genetic_operators::mutation::MutationManager;
 use crate::genetic_operators::selectors::CrowdingTournamentSelector;
@@ -68,6 +70,8 @@ pub struct NSGAIII {
     /// changed from outside (an observer's `&mut Self`, a new `run`).
     survivor_ranks: Option<Vec<usize>>,
     generation_times: GenerationTimes,
+    /// Offspring returned by [`ask`](Self::ask) and not yet told.
+    offspring: Vec<Solution>,
     /// Optional GPU evaluator. When set and execution_mode == GPU, population evaluation is
     /// offloaded to the GPU, matching NSGA-II. Without one, GPU downgrades to multi-threaded
     /// with a warning instead of silently running on the CPU.
@@ -117,6 +121,7 @@ impl NSGAIII {
             crowding: Vec::new(),
             survivor_ranks: None,
             generation_times: GenerationTimes::default(),
+            offspring: Vec::new(),
             #[cfg(feature = "gpu")]
             gpu_evaluator: None,
             batch_evaluator: None,
@@ -294,22 +299,8 @@ impl NSGAIII {
     }
 
     fn initialize(&mut self) {
-        let problem = Arc::clone(&self.problem);
-        let mut pop = Vec::with_capacity(self.population_size);
-        for _ in 0..self.population_size {
-            let solution = problem.generate_solution(&mut self.rng);
-            pop.push(Solution {
-                problem: Arc::clone(&problem),
-                solution,
-                objective_fitness_values: Default::default(),
-                constraint_values: Default::default(),
-                evaluated: false,
-                constraint_violation: 0,
-                constraint_violation_magnitude: 0.0,
-                feasible: false,
-            });
-        }
-        self.population = pop;
+        self.population =
+            (0..self.population_size).map(|_| Solution::random(Arc::clone(&self.problem), &mut self.rng)).collect();
     }
 
     /// Evaluate via the shared routine, so NSGA-III gets the same batch-objective and GPU
@@ -338,6 +329,7 @@ impl NSGAIII {
     /// an observer needs, so plain runs cost exactly what they did before `run_with` existed.
     fn run_inner(&mut self, max_nfe: usize, refresh_archive: bool, mut on_generation: impl FnMut(&mut Self) -> bool) {
         self.survivor_ranks = None;
+        self.offspring.clear(); // asked for but never told
         if self.population.is_empty() {
             self.initialize();
         }
@@ -368,6 +360,48 @@ impl NSGAIII {
     /// Run one generation, creating at most `max_offspring` new solutions, so `run` can honour
     /// its NFE budget exactly instead of overshooting by up to a full population.
     fn iterate_n(&mut self, max_offspring: usize) {
+        let mut offspring = self.vary(max_offspring);
+        let started = Instant::now();
+        self.evaluate(&mut offspring);
+        self.generation_times.evaluation = started.elapsed().as_secs_f64();
+        self.survive(offspring);
+    }
+
+    /// The next solutions to evaluate yourself: the starting population, then each generation's
+    /// offspring. See [`NSGAII::ask`](crate::genetic_algorithms_v2::NSGAII::ask).
+    pub fn ask(&mut self, max_solutions: usize) -> Vec<Vec<f64>> {
+        if self.population.is_empty() {
+            self.initialize();
+        }
+        let waiting = unevaluated_solutions(&self.population);
+        if !waiting.is_empty() {
+            return waiting;
+        }
+        if self.offspring.is_empty() {
+            self.offspring = self.vary(max_solutions.min(self.population_size));
+        }
+        unevaluated_solutions(&self.offspring)
+    }
+
+    /// Report the outputs of the solutions [`ask`](Self::ask) returned and complete the
+    /// generation. See [`NSGAII::tell`](crate::genetic_algorithms_v2::NSGAII::tell).
+    pub fn tell(&mut self, outputs: Vec<Vec<f64>>) -> Result<(), ConfigError> {
+        let told = if self.offspring.is_empty() {
+            self.survivor_ranks = None;
+            store_told(&mut self.population, outputs)?
+        } else {
+            let told = store_told(&mut self.offspring, outputs)?;
+            let offspring = std::mem::take(&mut self.offspring);
+            self.survive(offspring);
+            told
+        };
+        self.nfe.fetch_add(told, Ordering::Relaxed);
+        self.archive = self.population_front0();
+        Ok(())
+    }
+
+    /// Select parents and create `max_offspring` unevaluated children.
+    fn vary(&mut self, max_offspring: usize) -> Vec<Solution> {
         let started = Instant::now();
         // Parent selection by rank + crowding tournament (crowding is cheap and harmless).
         self.assign_fitness();
@@ -387,20 +421,19 @@ impl NSGAIII {
                 }
             }
         }
-        let varied = Instant::now();
-        self.evaluate(&mut offspring);
-        let evaluated = Instant::now();
+        self.generation_times.variation = started.elapsed().as_secs_f64();
+        offspring
+    }
 
+    /// Keep the best `population_size` of the population and its evaluated `offspring`.
+    fn survive(&mut self, offspring: Vec<Solution>) {
+        let started = Instant::now();
         let mut combined = std::mem::take(&mut self.population);
         combined.extend(offspring);
         let (survivors, ranks) = self.environmental_selection(combined);
         self.population = survivors;
         self.survivor_ranks = Some(ranks);
-
-        let t = &mut self.generation_times;
-        t.variation = (varied - started).as_secs_f64();
-        t.evaluation = (evaluated - varied).as_secs_f64();
-        t.selection = evaluated.elapsed().as_secs_f64();
+        self.generation_times.selection = started.elapsed().as_secs_f64();
     }
 
     /// Time spent in each phase of the most recent generation. `archive` is only measured
@@ -611,8 +644,9 @@ mod tests {
             direction: Some(vec![-1, -1, -1]),
             solution_data_types: (0..6).map(|_| SolutionDataTypes::Real(Real::new(Some(0.0), Some(1.0)))).collect(),
             variable_constraints: None,
+            number_of_constraints: 0,
             encoding: crate::core::Encoding::PerGene,
-            eval_fn: EvalFn::Single(|x| {
+            eval_fn: EvalFn::single(|x| {
                 let g: f64 = x[2..].iter().map(|v| (v - 0.5).powi(2)).sum();
                 vec![(1.0 + g) * x[0], (1.0 + g) * (1.0 - x[0]) * x[1], (1.0 + g) * (1.0 - x[0]) * (1.0 - x[1])]
             }),

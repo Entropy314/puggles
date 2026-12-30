@@ -100,8 +100,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         direction: Some(vec![-1, -1]),
         solution_data_types: types,
         variable_constraints: None,
+        number_of_constraints: 0,
         encoding: puggles::core::Encoding::PerGene,
-        eval_fn: EvalFn::Single(supply_chain_objective),
+        eval_fn: EvalFn::single(supply_chain_objective),
     });
 
     let mut ga = NSGAII::new(Arc::clone(&problem), 100, ExecutionMode::MultiThreaded);

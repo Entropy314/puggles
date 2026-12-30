@@ -10,7 +10,20 @@ use std::sync::Arc;
 pub type ObjVec = SmallVec<[f64; 4]>;
 
 /// A decision-variable constraint `g(x) <= 0`; see [`Problem::variable_constraints`].
-pub type VariableConstraint = fn(&Vec<f64>) -> f64;
+#[derive(Clone)]
+pub struct VariableConstraint(pub Arc<dyn Fn(&Vec<f64>) -> f64 + Send + Sync>);
+
+impl std::fmt::Debug for VariableConstraint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("VariableConstraint(..)")
+    }
+}
+
+/// How far a constraint value `g` is from feasible: 0.0 when `g <= 0`. NaN is a violation with no
+/// distance, so it counts as 1.0.
+fn violation(g: f64) -> f64 {
+    if g.is_nan() { 1.0 } else { g.max(0.0) }
+}
 
 /// An invalid-configuration error from a `try_new` constructor.
 ///
@@ -81,17 +94,46 @@ pub fn reduce_partials<T: Copy + Into<f64>>(
     sums.chunks_exact(k).map(finish).collect()
 }
 
-/// Evaluation function discriminant: single-solution or batch.
-#[derive(Clone, Debug)]
+/// An objective for one solution: returns its objectives, then its constraint values
+/// (see [`Problem::number_of_constraints`]).
+pub type SingleFn = dyn Fn(&Vec<f64>) -> Vec<f64> + Send + Sync;
+/// An objective for a whole population: one output row per solution, in order.
+pub type BatchFn = dyn Fn(&Vec<Vec<f64>>) -> Vec<Vec<f64>> + Send + Sync;
+
+/// The objective: called per solution, or once per generation with every unevaluated solution.
+/// Build one from a function or a closure (which may own data) with [`EvalFn::single`] or
+/// [`EvalFn::batch`].
+#[derive(Clone)]
 pub enum EvalFn {
-    Single(fn(&Vec<f64>) -> Vec<f64>),
-    Batch(fn(&Vec<Vec<f64>>) -> Vec<Vec<f64>>),
+    Single(Arc<SingleFn>),
+    Batch(Arc<BatchFn>),
+}
+
+impl EvalFn {
+    pub fn single(f: impl Fn(&Vec<f64>) -> Vec<f64> + Send + Sync + 'static) -> Self {
+        EvalFn::Single(Arc::new(f))
+    }
+    pub fn batch(f: impl Fn(&Vec<Vec<f64>>) -> Vec<Vec<f64>> + Send + Sync + 'static) -> Self {
+        EvalFn::Batch(Arc::new(f))
+    }
+}
+
+impl std::fmt::Debug for EvalFn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            EvalFn::Single(_) => "Single(..)",
+            EvalFn::Batch(_) => "Batch(..)",
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct Problem {
     pub solution_length: usize,
     pub number_of_objectives: usize,
+    /// How many constraint values `g(x)` the objective returns after its objectives (feasible when
+    /// every one is `<= 0`). They cost no extra pass over the data, unlike `variable_constraints`.
+    pub number_of_constraints: usize,
     pub objective_constraint: Option<Vec<Option<f64>>>, // Upper or Lower bound for the objective function eg. [10, 20]
     pub objective_constraint_operands: Option<Vec<Option<String>>>, // Operands for Greater than or less than the objective constraint eg. ["<", ">"]
     pub direction: Option<Vec<i8>>, // Defaults vector to -1 with length of number_of_objectives eg. [-1, -1]
@@ -119,7 +161,7 @@ impl Problem {
         objective_constraint_operands: Option<Vec<Option<String>>>, //number_of_objectives
         direction: Option<Vec<i8>>,
         solution_data_types: Vec<SolutionDataTypes>,// Vec of Binary or Integer or Real
-        objective_function: fn(&Vec<f64>) -> Vec<f64>
+        objective_function: impl Fn(&Vec<f64>) -> Vec<f64> + Send + Sync + 'static,
     ) -> Result<Self, ConfigError> {
         if solution_length != solution_data_types.len() {
             return Err(ConfigError::new("solution_length does not match solution_data_types length"));
@@ -180,12 +222,13 @@ impl Problem {
         Ok(Problem {
             solution_length,
             number_of_objectives,
+            number_of_constraints: 0,
             objective_constraint,
             objective_constraint_operands,
             direction,
             solution_data_types,
             variable_constraints: None,
-            eval_fn: EvalFn::Single(objective_function),
+            eval_fn: EvalFn::single(objective_function),
             encoding: Encoding::PerGene,
         })
     }
@@ -199,7 +242,7 @@ impl Problem {
         objective_constraint_operands: Option<Vec<Option<String>>>, //number_of_objectives
         direction: Option<Vec<i8>>,
         solution_data_types: Vec<SolutionDataTypes>,// Vec of Binary or Integer or Real
-        objective_function: fn(&Vec<f64>) -> Vec<f64>
+        objective_function: impl Fn(&Vec<f64>) -> Vec<f64> + Send + Sync + 'static,
     ) -> Self {
         Self::try_new(
             solution_length,
@@ -248,17 +291,36 @@ impl Problem {
     }
 
     /// Attach decision-variable constraints `g(x) <= 0` (feasible when `<= 0`). Builder-style.
-    pub fn with_variable_constraints(mut self, constraints: Vec<fn(&Vec<f64>) -> f64>) -> Self {
-        self.variable_constraints = Some(constraints);
+    ///
+    /// Takes functions or closures of one type; box them to mix closures that capture different
+    /// things: `vec![Box::new(a) as Box<dyn Fn(&Vec<f64>) -> f64 + Send + Sync>, Box::new(b)]`.
+    pub fn with_variable_constraints<G>(mut self, constraints: Vec<G>) -> Self
+    where
+        G: Fn(&Vec<f64>) -> f64 + Send + Sync + 'static,
+    {
+        self.variable_constraints = Some(constraints.into_iter().map(|g| VariableConstraint(Arc::new(g))).collect());
         self
     }
 
-    /// Whether *any* constraint source is configured — objective bounds or decision-variable
-    /// `g(x) <= 0`. The single place that answers this: dominance and every non-dominated sort
+    /// The objective returns `count` constraint values `g(x)` after its objectives, feasible when
+    /// `<= 0`. Builder-style; see [`Problem::number_of_constraints`].
+    pub fn with_constraints(mut self, count: usize) -> Self {
+        self.number_of_constraints = count;
+        self
+    }
+
+    /// Values the objective returns per solution: objectives, then constraints.
+    pub fn number_of_outputs(&self) -> usize {
+        self.number_of_objectives + self.number_of_constraints
+    }
+
+    /// Whether *any* constraint source is configured — returned constraint values, objective
+    /// bounds or decision-variable `g(x) <= 0`. The single place that answers this: dominance and every non-dominated sort
     /// gate constraint handling on it, so a problem with only `variable_constraints` is still
     /// sorted feasibility-first.
     pub fn has_constraints(&self) -> bool {
-        self.objective_constraint.as_ref().is_some_and(|c| !c.is_empty())
+        self.number_of_constraints > 0
+            || self.objective_constraint.as_ref().is_some_and(|c| !c.is_empty())
             || self.variable_constraints.as_ref().is_some_and(|g| !g.is_empty())
     }
 }
@@ -296,7 +358,10 @@ pub struct Solution {
     pub problem: Arc<Problem>,
     pub solution: Vec<f64>, // Derived from Problem.solution_data_types
     pub objective_fitness_values: ObjVec,
+    /// 1.0 or 0.0 per objective bound (`objective_constraint`): satisfied or not.
     pub constraint_values: ObjVec,
+    /// The `g(x)` values the objective returned after its objectives, feasible when `<= 0`.
+    pub returned_constraints: ObjVec,
     pub evaluated: bool, // default false
     pub constraint_violation: usize, // default 0
     /// Total magnitude of constraint violation — how *far* outside the feasible region this
@@ -314,24 +379,21 @@ impl Solution {
     pub fn new(problem: Arc<Problem>) -> Self {
         // Convenience constructor: non-deterministic. For reproducible runs the GA
         // generates the initial population from its own seeded RNG (see NSGAII).
-        let mut rng = SmallRng::from_entropy();
-        let solution = problem.generate_solution(&mut rng);
-        // create vectore of length number_of_objectives
-        let objective_fitness_values: ObjVec = ObjVec::new();
-        let constraint_values: ObjVec = ObjVec::new();
-        let evaluated: bool = false;
-        let constraint_violation = 0;
-        let feasible = false;
+        Self::random(problem, &mut SmallRng::from_entropy())
+    }
 
+    /// A random, unevaluated solution drawn from `rng`.
+    pub fn random(problem: Arc<Problem>, rng: &mut SmallRng) -> Self {
         Solution {
+            solution: problem.generate_solution(rng),
             problem,
-            solution,
-            objective_fitness_values,
-            constraint_values,
-            evaluated,
-            constraint_violation,
+            objective_fitness_values: ObjVec::new(),
+            constraint_values: ObjVec::new(),
+            returned_constraints: ObjVec::new(),
+            evaluated: false,
+            constraint_violation: 0,
             constraint_violation_magnitude: 0.0,
-            feasible,
+            feasible: false,
         }
     }
 
@@ -385,15 +447,11 @@ impl Solution {
                 constraint_violation += 1;
             }
         }
-        // Decision-variable constraints g(x) <= 0: each violated g adds one.
-        // Folded here so all evaluation paths (sequential, batch, GPU) count it.
+        // Constraints g(x) <= 0, returned by the objective or computed from the variables: each
+        // violated g adds one. Folded here so all evaluation paths (sequential, batch, GPU) count it.
+        constraint_violation += self.returned_constraints.iter().filter(|&&g| violation(g) > 0.0).count();
         if let Some(gs) = &self.problem.variable_constraints {
-            for g in gs {
-                let value = g(&self.solution);
-                if value > 0.0 || value.is_nan() {
-                    constraint_violation += 1;
-                }
-            }
+            constraint_violation += gs.iter().filter(|g| violation((g.0)(&self.solution)) > 0.0).count();
         }
         constraint_violation
     }
@@ -404,7 +462,8 @@ impl Solution {
     /// Objective bounds contribute their overshoot (`obj - bound` for `<`/`<=`, `bound - obj`
     /// for `>`/`>=`, `|obj - bound|` for `==`). A violated `!=` has no natural distance — the
     /// objective *equals* a value it must not — so it contributes a flat 1.0.
-    /// Decision-variable constraints contribute `max(0, g(x))`, or a flat 1.0 when `g(x)` is NaN.
+    /// Returned and decision-variable constraints contribute `max(0, g(x))`, or a flat 1.0 when
+    /// `g(x)` is NaN.
     pub fn calculate_constraint_violation_magnitude(&self) -> f64 {
         let mut total = 0.0;
 
@@ -427,12 +486,9 @@ impl Solution {
             }
         }
 
+        total += self.returned_constraints.iter().map(|&g| violation(g)).sum::<f64>();
         if let Some(gs) = &self.problem.variable_constraints {
-            for g in gs {
-                let value = g(&self.solution);
-                // NaN is a violation with no distance, so it counts once, like `!=` above.
-                total += if value.is_nan() { 1.0 } else { value.max(0.0) };
-            }
+            total += gs.iter().map(|g| violation((g.0)(&self.solution))).sum::<f64>();
         }
 
         total
@@ -443,14 +499,31 @@ impl Solution {
     }
 
     pub fn evaluate(&mut self) {
-        self.objective_fitness_values = match self.problem.eval_fn {
-            EvalFn::Single(f) => f(&self.solution).into(),
+        let outputs = match &self.problem.eval_fn {
+            EvalFn::Single(f) => f(&self.solution),
             EvalFn::Batch(_) => panic!(
                 "Solution::evaluate() called on a batch-mode Problem. \
                  Use the GA's population evaluation instead \
                  (NSGAII::evaluate_population / NSGAIII::run)."
             ),
         };
+        self.set_outputs(outputs);
+    }
+
+    /// Store what the objective returned for this solution (its objectives, then its constraint
+    /// values) and refresh feasibility. Every evaluation path ends here.
+    ///
+    /// # Panics
+    /// If `outputs` isn't [`Problem::number_of_outputs`] long.
+    pub fn set_outputs(&mut self, mut outputs: Vec<f64>) {
+        let (m, k) = (self.problem.number_of_objectives, self.problem.number_of_constraints);
+        assert!(
+            outputs.len() == m + k,
+            "the objective returned {} values, but the problem has {m} objective(s) and {k} returned constraint(s)",
+            outputs.len()
+        );
+        self.returned_constraints = outputs.drain(m..).collect();
+        self.objective_fitness_values = outputs.into();
         self.evaluated = true;
         self.constraint_values = self.evaluate_constraints().into();
         self.constraint_violation = self.calculate_constraint_violation();

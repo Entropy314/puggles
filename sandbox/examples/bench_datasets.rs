@@ -182,8 +182,9 @@ fn problem(multi: bool) -> Arc<Problem> {
         direction: Some(vec![-1; n_obj]),
         solution_data_types: (0..N).map(|_| SolutionDataTypes::Real(Real::new(Some(0.0), Some(1.0)))).collect(),
         variable_constraints: None,
+        number_of_constraints: 0,
         encoding: puggles::core::Encoding::PerGene,
-        eval_fn: EvalFn::Single(if multi { multi_obj } else { single_obj }),
+        eval_fn: EvalFn::single(if multi { multi_obj } else { single_obj }),
     })
 }
 

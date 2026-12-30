@@ -106,8 +106,9 @@ fn bench_puggles() -> Row {
             direction: Some(vec![-1]),
             solution_data_types: types,
             variable_constraints: None,
+            number_of_constraints: 0,
             encoding: puggles::core::Encoding::PerGene,
-            eval_fn: EvalFn::Single(obj),
+            eval_fn: EvalFn::single(obj),
         }
         .with_permutation_encoding(),
     );
