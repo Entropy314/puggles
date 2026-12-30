@@ -64,8 +64,10 @@ if [ "$kind" = cpu ]; then
   large --sizes 1kb,1mb,10mb,100mb --runs "$runs" --libs $fast,platypus,deap
   large --sizes 1gb --runs "$runs" --libs $fast
   large --sizes 1gb --runs $((runs < 5 ? runs : 5)) --libs platypus,deap
-  "$python" bench_ems.py --sizes 1kb,1mb,10mb --runs "$runs" --out ~/results_ems_cpu.json --resume 1 \
-    --libs puggles-par,puggles-rowscan,puggles-py-batch,pymoo,platypus,deap >> ~/bench.log 2>&1
+  ems() { "$python" bench_ems.py --out ~/results_ems_cpu.json --resume 1 --runs "$runs" \
+    --libs puggles-par,puggles-rowscan,puggles-py-batch,pymoo,platypus,deap "$@" >> ~/bench.log 2>&1; }
+  ems --sizes 1kb,1mb
+  ems --sizes 10mb --nfe 2000  # 10,000 take the NumPy libraries 6 minutes a run
 else
   suite gpu --seeds "$runs" --out ~/results_suite_gpu.json
   large --runs "$runs" --libs puggles-py-scan-gpu,puggles-gpu,puggles-py-torch,puggles-py-scan,pymoo-numba

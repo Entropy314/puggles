@@ -386,7 +386,7 @@ def driver(args):
                     too_slow.add(r["lib"]) if r["status"] == "timeout" else None
                     gave_up.add(lib)
                 json.dump({"records": records}, open(out, "w"))  # checkpoint
-    greedy = {s: run_greedy(s) for s in sizes}
+    greedy = {s: run_greedy(s) for s in dict.fromkeys(r["size"] for r in records)}
     add_hypervolume(records, greedy)
     hw = hardware()
     json.dump({"hardware": hw, "greedy": greedy, "records": records}, open(out, "w"), indent=1)
