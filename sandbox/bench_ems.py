@@ -33,6 +33,8 @@ import time
 
 import numpy as np
 
+from bench_datasets import TIME, hardware, resources
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SITES = 32
 NG, POP = SITES, 100
@@ -245,36 +247,11 @@ def greedy_worker(path):
 
 # ══ driver ═════════════════════════════════════════════════════════════════════
 
-def sh(cmd):
-    try:
-        return subprocess.run(cmd, shell=True, capture_output=True, text=True).stdout.strip()
-    except Exception:
-        return "?"
-
-
-def hardware():
-    import importlib.metadata as md
-    vers = {}
-    for pkg in ["puggles", "pymoo", "platypus-opt", "deap", "numpy", "polars"]:
-        try:
-            vers[pkg] = md.version(pkg)
-        except md.PackageNotFoundError:
-            vers[pkg] = "?"
-    gpu = re.search(r"Total Number of Cores: (\d+)", sh("system_profiler SPDisplaysDataType"))
-    return {
-        "cpu": sh("sysctl -n machdep.cpu.brand_string"), "cores": sh("sysctl -n hw.ncpu"),
-        "gpu_cores": gpu.group(1) if gpu else "?", "ram_gb": round(int(sh("sysctl -n hw.memsize") or 0) / 2**30),
-        "os": f"macOS {sh('sw_vers -productVersion')} ({sh('sw_vers -buildVersion')})",
-        "rustc": sh("rustc --version"), "python": sys.version.split()[0], "versions": vers,
-        "load_average": sh("sysctl -n vm.loadavg"),
-    }
-
-
 def timed(cmd):
-    """Run under /usr/bin/time -l; returns (CompletedProcess, wall_s) or (None, TIMEOUT_S)."""
+    """Run under /usr/bin/time; returns (CompletedProcess, wall_s) or (None, TIMEOUT_S)."""
     t0 = time.perf_counter()
     try:
-        p = subprocess.run(["/usr/bin/time", "-l", *cmd], capture_output=True, text=True, timeout=TIMEOUT_S)
+        p = subprocess.run([*TIME, *cmd], capture_output=True, text=True, timeout=TIMEOUT_S)
     except subprocess.TimeoutExpired:
         return None, TIMEOUT_S
     return p, time.perf_counter() - t0
@@ -299,12 +276,7 @@ def run_one(lib, size, nfe, seed):
     if p.returncode != 0 or not res:
         return {**rec, "status": "error", "err": re.split(r"\s+[\d.]+ real|\tCommand being timed", p.stderr)[0][-800:]}
     _, load_ms, opt_ms, evals = res[0]
-    t = re.search(r"([\d.]+) real\s+([\d.]+) user\s+([\d.]+) sys", p.stderr)
-    # Peak footprint counts compressed/swapped pages too, so unlike max RSS it doesn't
-    # under-report when macOS is under memory pressure.
-    foot = re.search(r"(\d+)\s+peak memory footprint", p.stderr)
-    rec.update(status="ok", load_ms=float(load_ms), opt_ms=float(opt_ms), evals=int(evals),
-               cpu_s=float(t.group(2)) + float(t.group(3)), peak_mb=int(foot.group(1)) / 2**20)
+    rec.update(status="ok", load_ms=float(load_ms), opt_ms=float(opt_ms), evals=int(evals), **resources(p.stderr))
     rec["front"] = [[float(v) for v in l.split("\t")[1:]] for l in p.stdout.splitlines() if l.startswith("FRONT")]
     return rec
 
@@ -391,6 +363,7 @@ def driver(args):
     out = opt.get("--out", os.path.join(HERE, "results_ems.json"))
     # --resume 1: keep finished runs from an earlier (e.g. interrupted) invocation with the same --out.
     records = json.load(open(out))["records"] if opt.get("--resume") and os.path.exists(out) else []
+    records = [r for r in records if r["status"] != "error"]  # tried again
     finished = {(r["lib"], r["size"], r["seed"]) for r in records if r["status"] in ("ok", "not built", "no GPU")}
     too_slow = {r["lib"] for r in records if r["status"] == "timeout"}  # skipped at every larger size
     for size, nfe, runs in SIZES:

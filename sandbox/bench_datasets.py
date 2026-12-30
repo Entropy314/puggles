@@ -530,6 +530,25 @@ def hardware():
     }
 
 
+# BSD time on macOS (-l), GNU time on Linux (-v): different flags and report formats.
+TIME = ["/usr/bin/time", "-v" if sys.platform == "linux" else "-l"]
+
+
+def resources(stderr):
+    """CPU seconds and peak memory from the report of `TIME`."""
+    if sys.platform == "linux":
+        num = lambda k: float(re.search(rf"{k}:\s*([\d.]+)", stderr)[1])
+        # Linux max RSS is reliable here (GCE VMs run without swap), so it is the peak-memory figure.
+        rss_mb = num(r"Maximum resident set size \(kbytes\)") / 1024
+        return dict(cpu_s=num(r"User time \(seconds\)") + num(r"System time \(seconds\)"), peak_mb=rss_mb, rss_mb=rss_mb)
+    t = re.search(r"([\d.]+) real\s+([\d.]+) user\s+([\d.]+) sys", stderr)
+    rss = re.search(r"(\d+)\s+maximum resident set size", stderr)
+    # Peak footprint counts compressed/swapped pages too, so unlike max RSS it doesn't
+    # under-report when macOS is under memory pressure.
+    foot = re.search(r"(\d+)\s+peak memory footprint", stderr)
+    return dict(cpu_s=float(t.group(2)) + float(t.group(3)), peak_mb=int(foot.group(1)) / 2**20, rss_mb=int(rss.group(1)) / 2**20)
+
+
 def run_one(lib, size, mode, nfe, seed, prefix):
     path = os.path.join(HERE, "data", f"{prefix}{size}.csv")
     if lib in PY_LIBS:
@@ -542,9 +561,7 @@ def run_one(lib, size, mode, nfe, seed, prefix):
         return {**rec, "status": "not built"}
     t0 = time.perf_counter()
     try:
-        # BSD time on macOS (-l), GNU time on Linux (-v): different flags and report formats.
-        tflag = "-v" if sys.platform == "linux" else "-l"
-        p = subprocess.run(["/usr/bin/time", tflag, *cmd], capture_output=True, text=True, timeout=TIMEOUT_S)
+        p = subprocess.run([*TIME, *cmd], capture_output=True, text=True, timeout=TIMEOUT_S)
     except subprocess.TimeoutExpired:
         return {**rec, "status": "timeout", "wall_s": TIMEOUT_S}
     rec["wall_s"] = time.perf_counter() - t0
@@ -555,20 +572,7 @@ def run_one(lib, size, mode, nfe, seed, prefix):
         return {**rec, "status": "error", "err": re.split(r"\s+[\d.]+ real|\tCommand being timed", p.stderr)[0][-800:]}
     _, load_ms, opt_ms, evals = res[0]
     rec.update(status="ok", load_ms=float(load_ms), opt_ms=float(opt_ms), evals=int(evals))
-    if sys.platform == "linux":
-        num = lambda k: float(re.search(rf"{k}:\s*([\d.]+)", p.stderr)[1])
-        # Linux max RSS is reliable here (GCE VMs run without swap), so it is the peak-memory figure.
-        rss_mb = num(r"Maximum resident set size \(kbytes\)") / 1024
-        rec.update(cpu_s=num(r"User time \(seconds\)") + num(r"System time \(seconds\)"),
-                   peak_mb=rss_mb, rss_mb=rss_mb)
-    else:
-        t = re.search(r"([\d.]+) real\s+([\d.]+) user\s+([\d.]+) sys", p.stderr)
-        rss = re.search(r"(\d+)\s+maximum resident set size", p.stderr)
-        # Peak footprint counts compressed/swapped pages too, so unlike max RSS it doesn't
-        # under-report when macOS is under memory pressure.
-        foot = re.search(r"(\d+)\s+peak memory footprint", p.stderr)
-        rec.update(cpu_s=float(t.group(2)) + float(t.group(3)), peak_mb=int(foot.group(1)) / 2**20,
-                   rss_mb=int(rss.group(1)) / 2**20)
+    rec.update(resources(p.stderr))
     if mode == "multi":
         rec["front"] = [[float(a), -float(b)] for _, a, b in
                         (l.split("\t") for l in p.stdout.splitlines() if l.startswith("FRONT"))]
@@ -644,6 +648,7 @@ def driver(args):
     prefix = opt.get("--prefix", "real_returns_")  # "returns_" = the older synthetic files
     # --resume 1: keep finished runs from an earlier (e.g. preempted) invocation with the same --out.
     records = json.load(open(out))["records"] if opt.get("--resume") and os.path.exists(out) else []
+    records = [r for r in records if r["status"] != "error"]  # tried again
     finished = {(r["lib"], r["size"], r["mode"], r["seed"]) for r in records if r["status"] in ("ok", "not built", "no GPU")}
     for size, nfe, runs in SIZES:
         if size not in sizes:

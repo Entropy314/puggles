@@ -72,4 +72,11 @@ else
 fi
 "$python" bench_suite.py report ~/results_*.json > ~/report.md
 crontab -r
+# A failed run doesn't stop the others, but it must not pass for a finished benchmark either.
+"$python" - ~/results_*.json <<'EOF'
+import json, sys
+bad = [(path, r["lib"], r.get("err") or r.get("error")) for path in sys.argv[1:]
+       for r in json.load(open(path))["records"] if r["status"] == "error"]
+sys.exit(f"{len(bad)} runs failed, the first: {bad[0]}" if bad else 0)
+EOF
 touch ~/DONE
