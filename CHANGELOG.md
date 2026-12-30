@@ -73,8 +73,9 @@ Python:
 
 ### Performance
 
-- ZDT1 takes the same time as in 0.4.0. DTLZ2 with 3 objectives is about 2% slower (47.6 ms against
-  46.4 ms), the cost of keeping returned constraints with each solution.
+- The optimizers are 2–3% slower with a cheap objective, the cost of closures and of keeping
+  returned constraints with each solution: ZDT1 takes 15.6 ms instead of 15.1 ms, and DTLZ2 with 3
+  objectives 47.7 ms instead of 46.4 ms (Apple M3).
 
 ## 0.4.0 — unreleased
 
