@@ -1,8 +1,10 @@
 use pyo3::prelude::*;
 use puggles::benchmark_objective_functions;
+use puggles::core::Problem;
 use puggles::gatypes::{Real, SolutionDataTypes};
+use std::sync::Arc;
 
-use crate::py_problem::{create_problem_from_fn, PyProblem};
+use crate::py_problem::{PyProblem, ProblemStore};
 
 #[pyfunction]
 pub fn paraboloid_hyper_5(x: Vec<f64>) -> Vec<f64> {
@@ -135,11 +137,7 @@ pub fn create_benchmark_problem(
         .map(|&(lo, hi)| SolutionDataTypes::Real(Real::new(Some(lo), Some(hi))))
         .collect();
 
-    Ok(create_problem_from_fn(
-        solution_length,
-        number_of_objectives,
-        data_types,
-        obj_fn,
-        direction,
-    ))
+    let problem = Problem::try_new(solution_length, number_of_objectives, None, None, direction, data_types, obj_fn)
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+    Ok(PyProblem { store: ProblemStore { problem: Arc::new(problem), needs_gil: false } })
 }

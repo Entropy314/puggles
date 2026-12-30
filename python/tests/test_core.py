@@ -268,3 +268,170 @@ def test_bad_problem_configuration_raises_instead_of_aborting():
             solution_length=3, solution_data_types=reals,
             objective_constraints=[1.0], constraint_operands=["<"], **kw,
         )
+
+
+# -- 0.5.0: closures, returned constraints, ask/tell -----------------------------------------
+
+REALS = [pg.Real(0.0, 1.0)] * 6
+ALGORITHMS = [pg.NSGAII, pg.NSGAIII]
+
+
+def everything(ga):
+    return [(s.variables, s.objectives, s.returned_constraints, s.feasible) for s in ga.get_archive() + ga.get_population()]
+
+
+@pytest.mark.parametrize("algorithm", ALGORITHMS)
+@pytest.mark.parametrize("kind", ["objective_function", "batch_objective_function"])
+def test_the_objectives_own_exception_is_raised(algorithm, kind):
+    calls = []
+
+    def fails(x):
+        calls.append(1)
+        if len(calls) > 3:
+            raise ZeroDivisionError("from the objective")
+        return zdt1(x) if kind == "objective_function" else [zdt1(v) for v in x]
+
+    ga = algorithm(pg.Problem(6, 2, REALS, **{kind: fails}), population_size=20, seed=1)
+    with pytest.raises(ZeroDivisionError, match="from the objective"):
+        ga.run(1_000)
+    assert ga.get_archive() == [] and ga.nfe == 0
+
+
+def test_wrong_output_shapes_are_reported():
+    for kw in ({"objective_function": lambda x: [x[0]]}, {"batch_objective_function": lambda X: [[1.0, 2.0]]}):
+        with pytest.raises(ValueError, match="objective_function returned 1"):
+            pg.NSGAII(pg.Problem(6, 2, REALS, **kw), population_size=20).run(100)
+    with pytest.raises(TypeError, match="must return a list of floats"):
+        pg.NSGAII(pg.Problem(6, 1, REALS, lambda x: "no"), population_size=20).run(100)
+
+
+def test_different_problems_run_in_different_threads():
+    # The objectives used to live in process-wide slots, so concurrent runs mixed them up.
+    from concurrent.futures import ThreadPoolExecutor
+
+    def best(target):
+        p = pg.Problem(6, 1, REALS, lambda x: [sum((v - target) ** 2 for v in x)])
+        ga = pg.NSGAII(p, population_size=30, seed=1)
+        ga.run(6_000)
+        return ga.get_archive()[0].variables
+
+    targets = [0.1, 0.35, 0.6, 0.85]
+    with ThreadPoolExecutor(4) as pool:
+        for target, x in zip(targets, pool.map(best, targets)):
+            assert x == pytest.approx([target] * 6, abs=0.05)
+
+
+def constraint(x):
+    return 0.3 - x[0]
+
+
+@pytest.mark.parametrize("algorithm", ALGORITHMS)
+def test_returned_constraints_agree_across_evaluation_paths(algorithm):
+    np = pytest.importorskip("numpy")
+
+    def by_numpy(X):
+        return np.array([zdt1(list(x)) + [constraint(x)] for x in X])
+
+    problems = [
+        dict(objective_function=lambda x: zdt1(x) + [constraint(x)]),
+        dict(batch_objective_function=lambda X: [zdt1(x) + [constraint(x)] for x in X]),
+        dict(batch_objective_function=by_numpy, batch_numpy=True),
+    ]
+    results = []
+    for kw in problems:
+        p = pg.Problem(6, 2, REALS, number_of_constraints=1, **kw)
+        assert p.number_of_constraints == 1
+        ga = algorithm(p, population_size=24, seed=4)
+        ga.run(1_510)
+        results.append(everything(ga))
+    assert results[0] == results[1] == results[2]
+    for s in ga.get_archive():
+        assert s.feasible and s.variables[0] >= 0.3 and s.returned_constraints == [constraint(s.variables)]
+
+
+def test_returned_constraints_with_numba():
+    pytest.importorskip("numba")
+    np = pytest.importorskip("numpy")
+
+    def f(x):
+        return x[0], 1.0 - x[0] + x[1:].sum(), 0.3 - x[0]
+
+    fronts = []
+    for kw in (dict(objective_function=lambda x: [float(v) for v in f(np.array(x))]), dict(objective_cfunc=pg.jit(f))):
+        ga = pg.NSGAII(pg.Problem(6, 2, REALS, number_of_constraints=1, **kw), population_size=24, seed=4)
+        ga.run(1_500)
+        assert min(s.variables[0] for s in ga.get_archive()) >= 0.3
+        fronts.append(sorted(tuple(round(v, 9) for v in s.objectives) for s in ga.get_archive()))
+    assert fronts[0] == fronts[1]
+
+
+def test_returned_constraints_on_the_gpu():
+    shader = _GPU_HEADER.replace("@group(0) @binding(3) var<storage, read> data: array<f32>;", "") + """
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= params.pop_size) { return; }
+    let x = solutions[id.x * params.solution_length];
+    objectives[id.x * params.num_objectives] = x;
+    objectives[id.x * params.num_objectives + 1u] = 0.25 - x;
+}"""
+    try:
+        p = pg.GpuProblem(6, 1, REALS, shader, number_of_constraints=1)
+    except RuntimeError as e:
+        if "no GPU adapter" not in str(e):
+            raise
+        pytest.skip(str(e))
+    ga = pg.NSGAII(p, population_size=40, execution_mode="gpu", seed=3)
+    ga.run(2_000)
+    best = min(ga.get_archive(), key=lambda s: s.objectives[0])
+    assert best.feasible and best.objectives[0] == pytest.approx(0.25, abs=5e-3)
+    assert best.returned_constraints[0] == pytest.approx(0.25 - best.variables[0], abs=1e-6)
+
+
+@pytest.mark.parametrize("algorithm", ALGORITHMS)
+def test_ask_tell_matches_run(algorithm):
+    np = pytest.importorskip("numpy")
+    f = lambda x: zdt1(x) + [constraint(x)]  # noqa: E731
+    ran = algorithm(pg.Problem(6, 2, REALS, f, number_of_constraints=1), population_size=24, seed=4)
+    ran.run(1_510)
+
+    told = algorithm(pg.Problem(6, 2, REALS, number_of_constraints=1), population_size=24, seed=4)
+    while told.nfe < 1_510:
+        X = told.ask(1_510 - told.nfe)
+        assert X.shape[1] == 6 and X.dtype == np.float64 and (told.ask() == X).all()
+        told.tell(np.array([f(x) for x in X.tolist()]))
+    assert told.nfe == 1_510 and everything(told) == everything(ran)
+
+
+def test_tell_checks_its_input_and_resumes_checkpoints():
+    pytest.importorskip("numpy")
+    problem = pg.Problem(6, 1, REALS)
+    with pytest.raises(ValueError, match="no objective"):
+        pg.NSGAII(problem, population_size=10).run(100)
+
+    ga = pg.NSGAII(problem, population_size=10, seed=1)
+    with pytest.raises(ValueError, match="without a pending ask"):
+        ga.ask(), ga.tell([0.0] * 10), ga.tell([0.0] * 10)
+    X = ga.ask()
+    for wrong in ([0.0] * 9, [[0.0, 1.0]] * 10, 3.0):
+        with pytest.raises(ValueError):
+            ga.tell(wrong)
+    ga.tell([float(x.sum()) for x in X])  # a flat list is fine for one output
+    assert ga.nfe == 20
+
+    resumed = pg.NSGAII(problem, population_size=10, seed=2)
+    resumed.load_state(ga.save_state())
+    resumed.tell(resumed.ask().sum(axis=1))
+    assert resumed.nfe == 30
+
+
+def test_nsga3_takes_operator_settings_and_modes_are_checked(problem):
+    fronts = []
+    for config in (None, pg.CrossoverConfig(real_crossover="blend")):
+        ga = pg.NSGAIII(problem, population_size=24, seed=1, crossover_config=config,
+                        mutation_config=pg.MutationConfig(real_mutation="gaussian"))
+        ga.run(500)
+        fronts.append(front(ga))
+    assert fronts[0] != fronts[1]
+    for algorithm in ALGORITHMS:
+        with pytest.raises(ValueError, match="unknown execution_mode"):
+            algorithm(problem, execution_mode="quantum")

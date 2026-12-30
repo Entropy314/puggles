@@ -7,7 +7,6 @@
 
 use pyo3::prelude::*;
 use pyo3::types::PyCapsule;
-use puggles::genetic_algorithms_v2::NSGAII;
 use puggles::recorder_abi::{Recorder, RecorderHandle, Snapshot, CAPSULE_NAME};
 use std::time::Duration;
 
@@ -70,17 +69,6 @@ pub(crate) fn gpu_snapshot<'a>(snap: Snapshot<'a>, gpu: &GpuEval) -> Snapshot<'a
     snap
 }
 
-/// Record a generation without waiting out a pause.
-pub(crate) fn record_without_hold(rec: &RecorderHandle, ga: &NSGAII, gpu: &GpuEval) {
-    rec.record(&gpu_snapshot(Snapshot::of_nsgaii(ga), gpu));
-}
-
-/// Record with the GIL released (pure-Rust objectives): a pause just blocks this thread.
-pub(crate) fn record(rec: &RecorderHandle, ga: &NSGAII, gpu: &GpuEval) -> bool {
-    record_without_hold(rec, ga, gpu);
-    rec.hold()
-}
-
 /// Wait out a pause while holding the GIL: release it in short slices so other Python threads
 /// run, and let Ctrl+C through (it stops the run and is re-raised).
 pub(crate) fn hold_with_gil(py: Python<'_>, rec: &RecorderHandle) -> PyResult<bool> {
@@ -93,27 +81,4 @@ pub(crate) fn hold_with_gil(py: Python<'_>, rec: &RecorderHandle) -> PyResult<bo
             return Err(e);
         }
     }
-}
-
-/// `run_with` for a Python-objective run (GIL held): record each generation, wait out pauses
-/// with the GIL released, and surface a Ctrl+C raised while paused.
-pub(crate) fn run_watched_with_gil<G>(
-    py: Python<'_>,
-    rec: &RecorderHandle,
-    run: impl FnOnce(&mut dyn FnMut(&mut G) -> bool),
-    record: impl Fn(&mut G),
-) -> PyResult<()> {
-    let mut error: Option<PyErr> = None;
-    run(&mut |ga: &mut G| {
-        record(ga);
-        match hold_with_gil(py, rec) {
-            Ok(keep_going) => keep_going,
-            Err(e) => {
-                error = Some(e);
-                false
-            }
-        }
-    });
-    rec.finish();
-    error.map_or(Ok(()), Err)
 }

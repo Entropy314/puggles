@@ -10,6 +10,7 @@ mod py_nsgaii;
 mod py_operators;
 mod py_problem;
 mod py_recorder;
+mod py_run;
 mod py_solution;
 mod py_types;
 

@@ -36,36 +36,12 @@
 /// ```
 
 use pyo3::prelude::*;
-use puggles::core::{EvalFn, Problem};
+use puggles::core::EvalFn;
 use puggles::gpu_evaluator::GpuEvaluator;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
-use crate::py_problem::ProblemStore;
+use crate::py_problem::{build_problem, raise, ProblemStore};
 use crate::py_types::parse_data_types;
-
-static GPU_ID_COUNTER: AtomicU64 = AtomicU64::new(1_000_000);
-
-/// Shared GPU evaluator stored globally so the batch trampoline can access it.
-fn gpu_evaluator_store() -> &'static Mutex<Option<Arc<GpuEvaluator>>> {
-    static INSTANCE: OnceLock<Mutex<Option<Arc<GpuEvaluator>>>> = OnceLock::new();
-    INSTANCE.get_or_init(|| Mutex::new(None))
-}
-
-/// Make `evaluator` the one the trampoline uses — each run activates its own problem's shader,
-/// so several GpuProblems in one process don't evaluate with whichever was created last.
-pub(crate) fn set_active_gpu_evaluator(evaluator: Arc<GpuEvaluator>) {
-    *gpu_evaluator_store().lock().unwrap_or_else(|e| e.into_inner()) = Some(evaluator);
-}
-
-/// Batch trampoline (Rust function pointer) for GPU evaluation.
-fn gpu_batch_trampoline(inputs: &Vec<Vec<f64>>) -> Vec<Vec<f64>> {
-    let guard = gpu_evaluator_store().lock().unwrap_or_else(|e| e.into_inner());
-    guard
-        .as_ref()
-        .expect("GpuEvaluator not initialised — create GpuProblem before calling run()")
-        .evaluate_batch(inputs)
-}
 
 /// An optimization Problem whose objective function runs on the GPU via a WGSL compute shader.
 #[pyclass(name = "GpuProblem")]
@@ -85,6 +61,8 @@ impl PyGpuProblem {
     ///     shader_wgsl: WGSL compute shader implementing the objective function.
     ///                  Bindings: @binding(0) solutions (read), @binding(1) objectives (read_write),
     ///                            @binding(2) Params uniform { solution_length, num_objectives, pop_size }.
+    ///                  With `number_of_constraints`, `num_objectives` is the number of values per
+    ///                  solution: the objectives, then the constraints.
     ///     direction: Optional list of -1 (minimize) or 1 (maximize) per objective.
     ///     data: Optional float array bound read-only at `@binding(3)` (converted to float32), so
     ///           a shader can scan a dataset instead of baking it into the source.
@@ -95,7 +73,9 @@ impl PyGpuProblem {
     ///           then read once per generation instead of once per solution.
     ///     partials_per_solution: Partial sums per solution per block (map-reduce mode).
     ///     finish: `finish(sums: list[float]) -> list[float]` turns one solution's summed partials
-    ///           into its objectives (called once per solution per generation).
+    ///           into its objectives, then constraints (called once per solution per generation).
+    ///     number_of_constraints: How many constraint values `g(x)` follow the objectives, feasible
+    ///           when `<= 0`.
     ///
     /// Raises:
     ///     RuntimeError: There is no usable GPU, or the shader is invalid.
@@ -110,6 +90,7 @@ impl PyGpuProblem {
         partial_blocks = None,
         partials_per_solution = 1,
         finish = None,
+        number_of_constraints = 0,
     ))]
     fn new(
         py: Python<'_>,
@@ -122,6 +103,7 @@ impl PyGpuProblem {
         partial_blocks: Option<u32>,
         partials_per_solution: usize,
         finish: Option<Py<PyAny>>,
+        number_of_constraints: usize,
     ) -> PyResult<Self> {
         let data_types = parse_data_types(py, solution_data_types)?;
         if partial_blocks.is_some() != finish.is_some() {
@@ -145,7 +127,7 @@ impl PyGpuProblem {
         let mut gpu = GpuEvaluator::try_new_blocking(
             shader_wgsl,
             solution_length,
-            number_of_objectives,
+            number_of_objectives + number_of_constraints,
             data32.as_ref().map_or(&[][..], |a| a.as_slice().expect("contiguous")),
         )
         .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
@@ -155,41 +137,24 @@ impl PyGpuProblem {
                     finish
                         .call1(py, (sums.to_vec(),))
                         .and_then(|r| r.extract::<Vec<f64>>(py))
-                        .expect("finish(sums) must return a list of floats")
+                        .unwrap_or_else(|e| raise(e))
                 })
             });
         }
         let evaluator = Arc::new(gpu);
-        set_active_gpu_evaluator(Arc::clone(&evaluator));
-
-        // Placeholder single-eval function — never called; GPU uses the batch trampoline.
-        fn placeholder(_: &Vec<f64>) -> Vec<f64> { Vec::new() }
-
-        let mut problem = Problem::try_new(
+        let shader = Arc::clone(&evaluator);
+        let problem = build_problem(
             solution_length,
             number_of_objectives,
+            number_of_constraints,
             None,
             None,
             direction,
             data_types,
-            placeholder,
-        )
-        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
-        problem.eval_fn = EvalFn::Batch(gpu_batch_trampoline);
-
-        let problem_id = GPU_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
-
-        Ok(PyGpuProblem {
-            evaluator,
-            store: ProblemStore {
-                problem: Arc::new(problem),
-                problem_id,
-                uses_python_callable: false,
-                // GPU trampoline is Rust-native; GIL release is safe in PyNSGAII::run
-                uses_batch_callable: false,
-                cfunc: None,
-            },
-        })
+            EvalFn::batch(move |population| shader.evaluate_batch(population)),
+        )?;
+        // The shader needs no GIL (and `finish` takes it itself), so runs release it.
+        Ok(PyGpuProblem { evaluator, store: ProblemStore { problem: Arc::new(problem), needs_gil: false } })
     }
 
     #[getter]
@@ -200,6 +165,12 @@ impl PyGpuProblem {
     #[getter]
     fn number_of_objectives(&self) -> usize {
         self.store.problem.number_of_objectives
+    }
+
+    /// Constraint values that follow the objectives.
+    #[getter]
+    fn number_of_constraints(&self) -> usize {
+        self.store.problem.number_of_constraints
     }
 
     /// Per-objective direction: -1 = minimize, 1 = maximize.

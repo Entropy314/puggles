@@ -9,7 +9,7 @@ use puggles::genetic_algorithms_v2::ExecutionMode;
 use puggles::islands::{run_islands, IslandConfig};
 use std::sync::Arc;
 
-use crate::py_nsgaii::extract_store;
+use crate::py_run::{extract_store, solutions};
 use crate::py_solution::PySolution;
 
 /// Run several independent NSGA-II populations in parallel and return the merged Pareto front.
@@ -38,7 +38,7 @@ pub fn run_island_model(
     seed: Option<u64>,
 ) -> PyResult<Vec<PySolution>> {
     let store = extract_store(py, &problem)?;
-    if store.uses_python_callable || store.uses_batch_callable {
+    if store.needs_gil {
         return Err(pyo3::exceptions::PyValueError::new_err(
             "run_island_model needs a native Rust objective — a Python callable is serialized by \
              the GIL, so parallel islands would add contention without throughput. Build the \
@@ -60,5 +60,5 @@ pub fn run_island_model(
 
     // No Python callable involved, so release the GIL for the whole parallel run.
     let front = py.detach(move || run_islands(core_problem, config));
-    Ok(front.iter().map(PySolution::from_core_solution).collect())
+    Ok(solutions(&front))
 }

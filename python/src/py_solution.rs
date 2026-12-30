@@ -9,8 +9,12 @@ pub struct PySolution {
     pub variables: Vec<f64>,
     #[pyo3(get)]
     pub objectives: Vec<f64>,
+    /// 1.0 or 0.0 per bound in `objective_constraints`: satisfied or not.
     #[pyo3(get)]
     pub constraints: Vec<f64>,
+    /// The `number_of_constraints` values the objective returned, feasible when `<= 0`.
+    #[pyo3(get)]
+    pub returned_constraints: Vec<f64>,
     #[pyo3(get)]
     pub evaluated: bool,
     #[pyo3(get)]
@@ -33,24 +37,12 @@ impl PySolution {
 }
 
 impl PySolution {
-    /// Like [`from_core_solution`](Self::from_core_solution), moving the variables out.
-    pub fn from_owned(sol: Solution) -> Self {
-        PySolution {
-            objectives: sol.objective_fitness_values.to_vec(),
-            constraints: sol.constraint_values.to_vec(),
-            evaluated: sol.evaluated,
-            feasible: sol.feasible,
-            constraint_violation: sol.constraint_violation,
-            constraint_violation_magnitude: sol.constraint_violation_magnitude,
-            variables: sol.solution,
-        }
-    }
-
     pub fn from_core_solution(sol: &Solution) -> Self {
         PySolution {
             variables: sol.solution.clone(),
             objectives: sol.objective_fitness_values.to_vec(),
             constraints: sol.constraint_values.to_vec(),
+            returned_constraints: sol.returned_constraints.to_vec(),
             evaluated: sol.evaluated,
             feasible: sol.feasible,
             constraint_violation: sol.constraint_violation,

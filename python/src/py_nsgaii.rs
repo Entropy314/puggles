@@ -1,5 +1,5 @@
+use numpy::PyArray2;
 use pyo3::prelude::*;
-use puggles::core::Problem;
 use puggles::genetic_algorithms_v2::{ExecutionMode, NSGAII};
 use puggles::genetic_operators::crossover::{
     ArithmeticCrossover, BlendCrossover, Crossover, CrossoverManager,
@@ -10,60 +10,12 @@ use puggles::genetic_operators::mutation::{
     BitFlipMutation, GaussianMutation, Mutation, MutationManager, PolynomialMutation,
     UniformMutation,
 };
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
-#[cfg(feature = "gpu")]
-use crate::py_gpu::PyGpuProblem;
-use crate::py_recorder::{native_recorder, record, record_without_hold, run_watched_with_gil, GpuEval};
 use crate::py_operators::{PyCrossoverConfig, PyMutationConfig};
-use crate::py_problem::{set_active_problem_id, PyProblem};
+use crate::py_problem::reraise;
+use crate::py_run::{ask, extract_store, parse_mode, run, solutions, tell, StoreData};
 use crate::py_solution::PySolution;
-
-// ---------------------------------------------------------------------------
-// Extracted store metadata. The core NSGAII takes `Arc<Problem>`, so we just
-// clone the Arc out of the problem object — no lifetimes, no raw pointers.
-// ---------------------------------------------------------------------------
-
-pub(crate) struct StoreData {
-    pub(crate) problem: Arc<Problem>,
-    pub(crate) problem_id: u64,
-    pub(crate) uses_python_callable: bool,
-    pub(crate) uses_batch_callable: bool,
-    /// The GpuProblem's shader evaluator, if this is one.
-    pub(crate) gpu: GpuEval,
-}
-
-pub(crate) fn extract_store(py: Python<'_>, obj: &Py<PyAny>) -> PyResult<StoreData> {
-    if let Ok(p) = obj.extract::<Py<PyProblem>>(py) {
-        let b = p.borrow(py);
-        // Every run path extracts the store right before running, so this is the one place a
-        // GIL-free cfunc objective is published for its trampoline.
-        if let Some(cf) = &b.store.cfunc {
-            cf.activate();
-        }
-        return Ok(StoreData {
-            problem: Arc::clone(&b.store.problem),
-            problem_id: b.store.problem_id,
-            uses_python_callable: b.store.uses_python_callable,
-            uses_batch_callable: b.store.uses_batch_callable,
-            gpu: None,
-        });
-    }
-    #[cfg(feature = "gpu")]
-    if let Ok(p) = obj.extract::<Py<PyGpuProblem>>(py) {
-        let b = p.borrow(py);
-        return Ok(StoreData {
-            problem: Arc::clone(&b.store.problem),
-            problem_id: b.store.problem_id,
-            uses_python_callable: b.store.uses_python_callable,
-            uses_batch_callable: b.store.uses_batch_callable,
-            gpu: Some(Arc::clone(&b.evaluator)),
-        });
-    }
-    Err(pyo3::exceptions::PyTypeError::new_err(
-        "problem must be a Problem or GpuProblem instance",
-    ))
-}
 
 // ---------------------------------------------------------------------------
 // PyNSGAII
@@ -71,8 +23,7 @@ pub(crate) fn extract_store(py: Python<'_>, obj: &Py<PyAny>) -> PyResult<StoreDa
 
 #[pyclass(name = "NSGAII")]
 pub struct PyNSGAII {
-    /// Accepts both `Problem` and `GpuProblem`. Held so its ProblemStore (and the
-    /// callable registry entry) outlives every run.
+    /// A `Problem` or `GpuProblem`.
     problem: Py<PyAny>,
     population_size: usize,
     execution_mode: ExecutionMode,
@@ -80,13 +31,50 @@ pub struct PyNSGAII {
     mutation_config: Option<Py<PyMutationConfig>>,
     num_threads: Option<usize>,
     seed: Option<u64>,
-    last_archive: Vec<PySolution>,
-    last_population: Vec<PySolution>,
-    last_nfe: usize,
-    /// Snapshot of the most recent run, for `save_state()`.
-    last_state: Option<puggles::checkpoint::GaState>,
-    /// Checkpoint to restore before the next `run()`, set by `load_state()`.
+    /// The optimizer of the last `run()`, or the one `ask()` and `tell()` are driving. The mutex
+    /// is only there because a pyclass must be `Sync`; it is never contended.
+    ga: Option<Mutex<NSGAII>>,
+    /// Checkpoint for the next optimizer, set by `load_state()`.
     pending_state: Option<puggles::checkpoint::GaState>,
+}
+
+impl PyNSGAII {
+    /// A fresh optimizer, resumed from the pending checkpoint if there is one.
+    fn build(&self, py: Python<'_>, store: &StoreData) -> NSGAII {
+        let mut ga = NSGAII::new(Arc::clone(&store.problem), self.population_size, store.mode(self.execution_mode));
+        if let Some(seed) = self.seed {
+            ga = ga.with_seed(seed);
+        }
+        if let Some(cfg) = &self.crossover_config {
+            ga.crossover_manager = build_crossover_manager(&cfg.borrow(py));
+        }
+        if let Some(cfg) = &self.mutation_config {
+            ga.mutation_manager = build_mutation_manager(&cfg.borrow(py), store.problem.solution_length);
+        }
+        if let Some(state) = &self.pending_state {
+            ga.load_state(state.clone());
+        }
+        ga
+    }
+
+    /// Keep `ga` as the current optimizer. Its checkpoint, if it had one, is now used up.
+    fn keep(&mut self, ga: NSGAII) {
+        self.ga = Some(Mutex::new(ga));
+        self.pending_state = None;
+    }
+
+    fn current(&self) -> Option<MutexGuard<'_, NSGAII>> {
+        self.ga.as_ref().map(|ga| ga.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// The optimizer that `ask()` and `tell()` drive, created on first use.
+    fn live(&mut self, py: Python<'_>) -> PyResult<&mut NSGAII> {
+        if self.ga.is_none() || self.pending_state.is_some() {
+            let ga = self.build(py, &extract_store(py, &self.problem)?);
+            self.keep(ga);
+        }
+        Ok(self.ga.as_mut().expect("just created").get_mut().unwrap_or_else(|e| e.into_inner()))
+    }
 }
 
 #[pymethods]
@@ -126,27 +114,18 @@ impl PyNSGAII {
         mutation_config: Option<Py<PyMutationConfig>>,
         num_threads: Option<usize>,
         seed: Option<u64>,
-    ) -> Self {
-        let mode = match execution_mode {
-            "multithreaded" => ExecutionMode::MultiThreaded,
-            "gpu" => ExecutionMode::GPU,
-            "auto" => ExecutionMode::Auto,
-            _ => ExecutionMode::Sequential,
-        };
-        PyNSGAII {
+    ) -> PyResult<Self> {
+        Ok(PyNSGAII {
             problem,
             population_size,
-            execution_mode: mode,
+            execution_mode: parse_mode(execution_mode)?,
             crossover_config,
             mutation_config,
             num_threads,
             seed,
-            last_archive: Vec::new(),
-            last_population: Vec::new(),
-            last_nfe: 0,
-            last_state: None,
+            ga: None,
             pending_state: None,
-        }
+        })
     }
 
     /// Run the algorithm for up to `max_nfe` function evaluations.
@@ -156,6 +135,9 @@ impl PyNSGAII {
     ///     callback: Optional callable invoked after each iteration.
     ///               Signature: `(archive, population, nfe) -> bool | None`
     ///               Return `False` to stop early. A `Dashboard` works here and is fastest.
+    ///
+    /// Every call starts over (from the checkpoint, after `load_state()`). An exception raised by
+    /// the objective or the callback stops the run and is re-raised here.
     #[pyo3(signature = (max_nfe, callback = None))]
     fn run(&mut self, py: Python<'_>, max_nfe: usize, callback: Option<Py<PyAny>>) -> PyResult<()> {
         // Apply Rayon thread pool size (best-effort; ignored if already set)
@@ -164,154 +146,61 @@ impl PyNSGAII {
         }
 
         let store = extract_store(py, &self.problem)?;
-
-        // A Python callable re-acquires the GIL per evaluation. Forcing Sequential
-        // avoids a rayon-worker-vs-GIL deadlock; the GIL serialises calls anyway.
-        // Pure-Rust/GPU objectives keep their requested mode and true parallelism.
-        let effective_mode = if store.uses_python_callable || store.uses_batch_callable {
-            ExecutionMode::Sequential
-        } else {
-            self.execution_mode
-        };
-
-        if store.uses_python_callable {
-            set_active_problem_id(store.problem_id);
-        }
-        if store.uses_batch_callable {
-            crate::py_problem::set_active_batch_problem_id(store.problem_id);
-        }
-        #[cfg(feature = "gpu")]
-        if let Some(gpu) = &store.gpu {
-            crate::py_gpu::set_active_gpu_evaluator(Arc::clone(gpu));
-        }
-        let gpu = store.gpu.clone();
-
-        // Build operator managers from optional configs
-        let crossover_manager = self
-            .crossover_config
-            .as_ref()
-            .map(|cfg| build_crossover_manager(&cfg.borrow(py)));
-        let mutation_manager = self
-            .mutation_config
-            .as_ref()
-            .map(|cfg| build_mutation_manager(&cfg.borrow(py), store.problem.solution_length));
-
-        // A dashboard add-on's callback records straight from the Rust solutions and needs no
-        // GIL, so a pure-Rust objective keeps full parallelism while it's being watched.
-        let dashboard = native_recorder(py, callback.as_ref())?;
-        let callback = if dashboard.is_some() { None } else { callback };
-        let needs_gil =
-            store.uses_python_callable || store.uses_batch_callable || callback.is_some();
-
-        if needs_gil {
-            let mut ga = NSGAII::new(Arc::clone(&store.problem), self.population_size, effective_mode);
-            if let Some(s) = self.seed {
-                ga = ga.with_seed(s);
-            }
-            if let Some(cm) = crossover_manager {
-                ga.crossover_manager = cm;
-            }
-            if let Some(mm) = mutation_manager {
-                ga.mutation_manager = mm;
-            }
-            if let Some(state) = self.pending_state.take() {
-                ga.load_state(state);
-            }
-
-            if let Some(ref dash) = dashboard {
-                run_watched_with_gil(
-                    py,
-                    dash,
-                    |on_gen| ga.run_with(max_nfe, |g| on_gen(g)),
-                    |g: &mut NSGAII| record_without_hold(dash, g, &gpu),
-                )?;
-            } else if let Some(ref cb) = callback {
-                // `run_with` evaluates every kind of objective (including batch and GpuProblem)
-                // and keeps the budget exact. A raised exception stops the run and is re-raised.
-                let mut error: Option<PyErr> = None;
-                ga.run_with(max_nfe, |ga| {
-                    let archive: Vec<PySolution> =
-                        ga.get_archive().iter().map(PySolution::from_core_solution).collect();
-                    let population: Vec<PySolution> =
-                        ga.population.iter().map(PySolution::from_core_solution).collect();
-                    match cb.call1(py, (archive, population, ga.get_nfe())) {
-                        Ok(result) => !matches!(result.extract::<bool>(py), Ok(false)),
-                        Err(e) => {
-                            error = Some(e);
-                            false
-                        }
-                    }
-                });
-                if let Some(e) = error {
-                    return Err(e);
-                }
-            } else {
-                ga.run(max_nfe);
-            }
-
-            self.last_nfe = ga.get_nfe();
-            self.last_state = Some(ga.save_state()); // before the results are moved out
-            self.last_archive = ga.take_archive().into_iter().map(PySolution::from_owned).collect();
-            self.last_population =
-                std::mem::take(&mut ga.population).into_iter().map(PySolution::from_owned).collect();
-        } else {
-            // Pure-Rust or GPU objective, no Python callback: release the GIL for true
-            // Rayon parallelism. `Arc<Problem>` is Send + Sync, so it moves in directly.
-            let problem = Arc::clone(&store.problem);
-            let pop_size = self.population_size;
-            let mode = effective_mode;
-            let seed = self.seed;
-            let pending = self.pending_state.take();
-
-            let (archive, population, nfe, state) = py.detach(move || {
-                let mut ga = NSGAII::new(problem, pop_size, mode);
-                if let Some(s) = seed {
-                    ga = ga.with_seed(s);
-                }
-                if let Some(cm) = crossover_manager {
-                    ga.crossover_manager = cm;
-                }
-                if let Some(mm) = mutation_manager {
-                    ga.mutation_manager = mm;
-                }
-                if let Some(state) = pending {
-                    ga.load_state(state);
-                }
-                match dashboard {
-                    Some(dash) => {
-                        ga.run_with(max_nfe, |ga| record(&dash, ga, &gpu));
-                        dash.finish();
-                    }
-                    None => ga.run(max_nfe),
-                }
-                let nfe = ga.get_nfe();
-                let state = ga.save_state(); // before the results are moved out
-                (ga.take_archive(), std::mem::take(&mut ga.population), nfe, state)
-            });
-
-            self.last_archive = archive.into_iter().map(PySolution::from_owned).collect();
-            self.last_population = population.into_iter().map(PySolution::from_owned).collect();
-            self.last_nfe = nfe;
-            self.last_state = Some(state);
-        }
-
+        let mut ga = self.build(py, &store);
+        run(py, &mut ga, &store, max_nfe, callback)?;
+        self.keep(ga);
         Ok(())
     }
 
-    /// Get the Pareto-optimal archive from the last run.
+    /// The next solutions to evaluate yourself, as a `(P, n)` float64 NumPy array: first the
+    /// starting population, then each generation's offspring. Evaluate them any way you like,
+    /// then pass the results to `tell()`. The `Problem` needs no objective for this.
+    ///
+    /// ```python
+    /// while ga.nfe < 10_000:
+    ///     X = ga.ask()
+    ///     ga.tell(evaluate(X))
+    /// front = ga.get_archive()
+    /// ```
+    ///
+    /// Args:
+    ///     max_solutions: At most this many offspring (default: a full population), e.g. to end
+    ///                    exactly on a budget. The starting population always comes whole.
+    ///
+    /// Asking again before `tell()` returns the same solutions. After `run()`, continues from
+    /// its result.
+    #[pyo3(signature = (max_solutions = None))]
+    fn ask<'py>(&mut self, py: Python<'py>, max_solutions: Option<usize>) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        ask(py, self.live(py)?, max_solutions)
+    }
+
+    /// Report the results for the solutions `ask()` returned and complete the generation.
+    ///
+    /// Args:
+    ///     outputs: One row per solution, in the same order: its objectives, then its
+    ///              `number_of_constraints` constraint values. A flat list works for one output.
+    ///
+    /// Raises ValueError, storing nothing, if the shape is wrong.
+    fn tell(&mut self, outputs: Bound<'_, PyAny>) -> PyResult<()> {
+        let ga = self.live(outputs.py())?;
+        let width = ga.problem.number_of_outputs();
+        tell(ga, &outputs, width)
+    }
+
+    /// The Pareto-optimal archive, from the last `run()` or `tell()`.
     fn get_archive(&self) -> Vec<PySolution> {
-        self.last_archive.clone()
+        self.current().map_or(Vec::new(), |ga| solutions(ga.get_archive()))
     }
 
-    /// Get the final population from the last run.
+    /// The population, from the last `run()` or `tell()`.
     fn get_population(&self) -> Vec<PySolution> {
-        self.last_population.clone()
+        self.current().map_or(Vec::new(), |ga| solutions(&ga.population))
     }
 
-    /// Number of function evaluations performed in the last run.
+    /// Function evaluations spent by the last `run()`, or told so far.
     #[getter]
     fn nfe(&self) -> usize {
-        self.last_nfe
+        self.current().map_or(0, |ga| ga.get_nfe())
     }
 
     /// The problem this optimizer was created with.
@@ -331,30 +220,20 @@ impl PyNSGAII {
                 "archive_hypervolume needs exactly 2 objectives (exact hypervolume is 2-D only)",
             ));
         }
-        let dirs = store.problem.direction.clone().unwrap_or_else(|| vec![-1; 2]);
-        let front: Vec<Vec<f64>> = self
-            .last_archive
-            .iter()
-            .map(|s| {
-                (0..2)
-                    .map(|i| if dirs[i] == 1 { -s.objectives[i] } else { s.objectives[i] })
-                    .collect()
-            })
-            .collect();
-        Ok(puggles::metrics::hypervolume_2d(&front, [reference.0, reference.1]))
+        Ok(self.current().map_or(0.0, |ga| ga.archive_hypervolume([reference.0, reference.1])))
     }
 
-    /// Serialize the last run's population, archive, and evaluation count to a JSON string.
+    /// Serialize the current population, archive, and evaluation count to a JSON string.
     ///
     /// The objective function is *not* stored (it is a Python callable), so resume by building
     /// the same Problem, then calling `load_state()` before `run()`.
     ///
-    /// Raises RuntimeError if called before the first `run()`.
+    /// Raises RuntimeError if called before the first `run()` or `ask()`.
     fn save_state(&self) -> PyResult<String> {
-        let state = self.last_state.as_ref().ok_or_else(|| {
+        let ga = self.current().ok_or_else(|| {
             pyo3::exceptions::PyRuntimeError::new_err("no state to save — call run() first")
         })?;
-        serde_json::to_string(state)
+        serde_json::to_string(&ga.save_state())
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
     }
 
@@ -387,45 +266,23 @@ impl PyNSGAII {
         epsilon: f64,
     ) -> PyResult<usize> {
         let store = extract_store(py, &self.problem)?;
-        if store.uses_batch_callable {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "run_until_hv_converged does not support a batch objective yet; use run()",
-            ));
-        }
         if store.problem.number_of_objectives != 2 {
             return Err(pyo3::exceptions::PyValueError::new_err(
                 "run_until_hv_converged needs exactly 2 objectives (exact hypervolume is 2-D only)",
             ));
         }
-        if store.uses_python_callable {
-            set_active_problem_id(store.problem_id);
-        }
-        let mode = if store.uses_python_callable {
-            ExecutionMode::Sequential
-        } else {
-            self.execution_mode
-        };
-
-        let mut ga = NSGAII::new(Arc::clone(&store.problem), self.population_size, mode);
-        if let Some(s) = self.seed {
-            ga = ga.with_seed(s);
-        }
-        if let Some(state) = self.pending_state.take() {
-            ga.load_state(state);
-        }
-        let gens = ga.run_until_hv_converged(max_nfe, patience, epsilon, [reference.0, reference.1]);
-
-        self.last_nfe = ga.get_nfe();
-        self.last_state = Some(ga.save_state());
-        self.last_archive = ga.take_archive().into_iter().map(PySolution::from_owned).collect();
-        self.last_population = std::mem::take(&mut ga.population).into_iter().map(PySolution::from_owned).collect();
-        Ok(gens)
+        let mut ga = self.build(py, &store);
+        let mut converge =
+            || reraise(|| ga.run_until_hv_converged(max_nfe, patience, epsilon, [reference.0, reference.1]));
+        let generations = if store.needs_gil { converge()? } else { py.detach(converge)? };
+        self.keep(ga);
+        Ok(generations)
     }
 
     fn __repr__(&self) -> String {
         format!(
             "NSGAII(population_size={}, execution_mode={:?}, nfe={})",
-            self.population_size, self.execution_mode, self.last_nfe
+            self.population_size, self.execution_mode, self.nfe()
         )
     }
 }
@@ -436,7 +293,7 @@ impl PyNSGAII {
 
 /// `uniform_probability` is the per-gene *swap* probability — 1.0 swaps every gene, which
 /// merely exchanges the parents. Defaults to the textbook 0.5.
-fn build_crossover_manager(cfg: &PyCrossoverConfig) -> CrossoverManager {
+pub(crate) fn build_crossover_manager(cfg: &PyCrossoverConfig) -> CrossoverManager {
     let mut mgr = CrossoverManager::new();
 
     let real: Box<dyn Crossover + Send> = match cfg.real_crossover.as_str() {
@@ -484,7 +341,7 @@ fn build_crossover_manager(cfg: &PyCrossoverConfig) -> CrossoverManager {
 /// Build a manager from a Python config. Starts from `MutationManager::new(n)` (the correct
 /// NSGA-II defaults) and overrides only what the config explicitly names — `probability = None`
 /// keeps the conventional 1/n rate rather than mutating every gene.
-fn build_mutation_manager(cfg: &PyMutationConfig, n: usize) -> MutationManager {
+pub(crate) fn build_mutation_manager(cfg: &PyMutationConfig, n: usize) -> MutationManager {
     let mut mgr = MutationManager::new(n);
     let rate = cfg.probability.unwrap_or(1.0 / n.max(1) as f64);
 
