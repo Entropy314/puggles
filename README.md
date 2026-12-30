@@ -145,8 +145,7 @@ let problem = Problem::new(/* ... */)
 Both optimizers use Deb's constrained-domination:
 
 1. a feasible solution dominates any infeasible one;
-2. among infeasible solutions, fewer violated constraints wins;
-3. on a tie, the smaller **total violation magnitude** wins — how far outside the feasible
+2. among infeasible solutions, the smaller **total violation magnitude** wins — how far outside the feasible
    region the solution sits, not just how many constraints it breaks.
 
 `sol.constraint_violation` counts broken constraints, `sol.constraint_violation_magnitude`

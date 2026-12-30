@@ -6,9 +6,11 @@
 //! preferred. This keeps diversity in problems with >3 objectives, where crowding
 //! distance loses discriminating power.
 //!
-//! ponytail: normalization uses ideal-point translation + per-objective range (a common
-//! simplification), not the full achievement-scalarizing hyperplane-intercept method.
-//! Good enough for typical use; swap in exact intercepts if a benchmark needs it.
+//! Survival follows the paper: objectives are scaled by the best values seen so far and the
+//! intercepts of the hyperplane through the extreme points, and ties between equally crowded
+//! reference directions are broken at random. Parents differ: the paper picks them at random, this
+//! uses NSGA-II's rank and crowding tournament. Over 31 seeds on 21 test problems that was
+//! significantly better on one (WFG1) and worse on none.
 
 use crate::core::{ConfigError, EvalFn, Problem, Solution};
 use crate::dominance::{crowding_distance, fast_non_dominated_sort, ParetoDominance};
@@ -19,7 +21,8 @@ use crate::genetic_operators::crossover::CrossoverManager;
 use crate::genetic_operators::mutation::MutationManager;
 use crate::genetic_operators::selectors::CrowdingTournamentSelector;
 use rand::rngs::SmallRng;
-use rand::SeedableRng;
+use rand::seq::SliceRandom;
+use rand::{Rng, SeedableRng};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -69,6 +72,7 @@ pub struct NSGAIII {
     /// selection and the archive need no second sort. `None` once the population may have been
     /// changed from outside (an observer's `&mut Self`, a new `run`).
     survivor_ranks: Option<Vec<usize>>,
+    normalizer: Normalizer,
     generation_times: GenerationTimes,
     /// Offspring returned by [`ask`](Self::ask) and not yet told.
     offspring: Vec<Solution>,
@@ -120,6 +124,7 @@ impl NSGAIII {
             ranks: Vec::new(),
             crowding: Vec::new(),
             survivor_ranks: None,
+            normalizer: Normalizer::default(),
             generation_times: GenerationTimes::default(),
             offspring: Vec::new(),
             #[cfg(feature = "gpu")]
@@ -403,7 +408,7 @@ impl NSGAIII {
     /// Select parents and create `max_offspring` unevaluated children.
     fn vary(&mut self, max_offspring: usize) -> Vec<Solution> {
         let started = Instant::now();
-        // Parent selection by rank + crowding tournament (crowding is cheap and harmless).
+        // Parent selection by rank + crowding tournament (see the module notes).
         self.assign_fitness();
         let parent_indices = self.selector.select_indices(self.population_size, &self.ranks, &self.crowding);
         // Index parents directly instead of cloning them all into a scratch Vec.
@@ -485,7 +490,7 @@ impl NSGAIII {
 
     /// NSGA-III survival: fill by front, then niche the splitting front against reference points.
     /// Returns the survivors and each one's front.
-    fn environmental_selection(&self, combined: Vec<Solution>) -> (Vec<Solution>, Vec<usize>) {
+    fn environmental_selection(&mut self, combined: Vec<Solution>) -> (Vec<Solution>, Vec<usize>) {
         let target = self.population_size;
         let fronts = fast_non_dominated_sort(&combined, &self.dominance);
 
@@ -511,7 +516,14 @@ impl NSGAIII {
         let dirs = self.problem.direction.clone().unwrap_or_else(|| vec![-1; m]);
         let mut pool: Vec<usize> = selected.clone();
         pool.extend(splitting.iter().copied());
-        let norm = normalize(&combined, &pool, m, &dirs);
+        let points: Vec<Vec<f64>> = pool
+            .iter()
+            .map(|&i| {
+                let f = &combined[i].objective_fitness_values;
+                (0..m).map(|o| if dirs[o] == 1 { -f[o] } else { f[o] }).collect()
+            })
+            .collect();
+        let norm = self.normalizer.normalize(points, fronts[0].len(), combined[fronts[0][0]].feasible);
 
         // Associate each pool member with its nearest reference point (perpendicular distance).
         let ref_norms: Vec<f64> = self.reference_points.iter().map(|r| r.iter().map(|x| x * x).sum()).collect();
@@ -524,31 +536,30 @@ impl NSGAIII {
             niche[assoc[k]] += 1;
         }
 
-        // Candidate splitting members = pool indices selected.len()..pool.len().
-        let mut avail: Vec<usize> = (selected.len()..pool.len()).collect();
+        // Fill the least crowded reference directions first, taking equally crowded ones in random
+        // order: a direction's first member is its closest candidate, later ones are random.
+        let mut candidates: Vec<Vec<usize>> = vec![Vec::new(); self.reference_points.len()];
+        for k in selected.len()..pool.len() {
+            candidates[assoc[k]].push(k);
+        }
+        let mut open: Vec<usize> = (0..candidates.len()).filter(|&j| !candidates[j].is_empty()).collect();
         let need = target - selected.len();
-        let mut chosen: Vec<usize> = Vec::new();
-
+        let mut chosen: Vec<usize> = Vec::with_capacity(need);
         while chosen.len() < need {
-            // The reference point with the smallest niche count that still has candidates
-            // (ties: smallest index), found in one pass with no scratch Vecs.
-            let j = avail.iter().map(|&k| (niche[assoc[k]], assoc[k])).min().expect("candidates left").1;
-
-            // Its closest candidate (ties: the first in `avail`).
-            let mut pos = None::<usize>;
-            for (p, &k) in avail.iter().enumerate() {
-                if assoc[k] != j {
-                    continue;
-                }
-                match pos {
-                    Some(b) if dist[avail[b]].partial_cmp(&dist[k]) != Some(std::cmp::Ordering::Greater) => {}
-                    _ => pos = Some(p),
-                }
+            let least = open.iter().map(|&j| niche[j]).min().expect("candidates left");
+            let mut round: Vec<usize> = open.iter().copied().filter(|&j| niche[j] == least).collect();
+            round.shuffle(&mut self.rng);
+            for &j in round.iter().take(need - chosen.len()) {
+                let from = &mut candidates[j];
+                let pick = if least == 0 {
+                    (0..from.len()).min_by(|&a, &b| dist[from[a]].total_cmp(&dist[from[b]])).expect("not empty")
+                } else {
+                    self.rng.gen_range(0..from.len())
+                };
+                chosen.push(pool[from.swap_remove(pick)]);
+                niche[j] += 1;
             }
-            let pick = avail.remove(pos.expect("reference point has a candidate"));
-
-            chosen.push(pool[pick]);
-            niche[j] += 1;
+            open.retain(|&j| !candidates[j].is_empty());
         }
 
         ranks.resize(selected.len() + chosen.len(), splitting_rank);
@@ -582,31 +593,85 @@ fn take_in_order(pop: Vec<Solution>, idx: &[usize]) -> Vec<Solution> {
     idx.iter().map(|&i| slots[i].take().expect("distinct survivor indices")).collect()
 }
 
-/// Translate by the ideal point and divide by the per-objective range, in minimization space.
-fn normalize(pop: &[Solution], idx: &[usize], m: usize, dirs: &[i8]) -> Vec<Vec<f64>> {
-    let val = |i: usize, o: usize| {
-        let v = pop[i].objective_fitness_values[o];
-        if dirs[o] == 1 { -v } else { v } // maximize → negate into minimization space
-    };
-    let mut ideal = vec![f64::INFINITY; m];
-    let mut nadir = vec![f64::NEG_INFINITY; m];
-    for &i in idx {
-        for o in 0..m {
-            let v = val(i, o);
-            ideal[o] = ideal[o].min(v);
-            nadir[o] = nadir[o].max(v);
+/// NSGA-III's scaling (Deb & Jain 2014, section IV-C), carried from generation to generation.
+/// Everything is in minimization space.
+#[derive(Default)]
+struct Normalizer {
+    /// The best value of each objective seen so far.
+    ideal: Vec<f64>,
+    /// For each objective, the point closest to its axis seen so far.
+    extremes: Vec<Vec<f64>>,
+}
+
+impl Normalizer {
+    /// Scale `points`, whose first `front` members are the first front, so that the ideal point is
+    /// 0 and the intercepts are 1. Only feasible fronts update what is remembered.
+    fn normalize(&mut self, mut points: Vec<Vec<f64>>, front: usize, feasible: bool) -> Vec<Vec<f64>> {
+        let m = points[0].len();
+        let best = |points: &[Vec<f64>], o: usize| points.iter().map(|p| p[o]).fold(f64::INFINITY, f64::min);
+        let worst = |points: &[Vec<f64>], o: usize| points.iter().map(|p| p[o]).fold(f64::NEG_INFINITY, f64::max);
+        let (ideal, intercepts) = if feasible {
+            self.ideal.resize(m, f64::INFINITY);
+            for (o, ideal) in self.ideal.iter_mut().enumerate() {
+                *ideal = ideal.min(best(&points[..front], o));
+            }
+            let ideal = &self.ideal;
+            // How far a point is from axis `o`: its largest coordinate, the others weighted up.
+            let off_axis = |p: &[f64], o: usize| {
+                (0..m).map(|k| (p[k] - ideal[k]) * if k == o { 1.0 } else { 1e6 }).fold(f64::NEG_INFINITY, f64::max)
+            };
+            let extremes: Vec<Vec<f64>> = (0..m)
+                .map(|o| {
+                    let candidates = self.extremes.iter().chain(&points[..front]);
+                    candidates.min_by(|a, b| off_axis(a, o).total_cmp(&off_axis(b, o))).expect("front is not empty").clone()
+                })
+                .collect();
+            let rows = extremes.iter().map(|p| (0..m).map(|k| p[k] - ideal[k]).collect()).collect();
+            self.extremes = extremes;
+            (self.ideal.clone(), intercepts(rows))
+        } else {
+            ((0..m).map(|o| best(&points, o)).collect(), None)
+        };
+        // No usable hyperplane (yet): fall back to the first front's range, then to everyone's.
+        let scale: Vec<f64> = (0..m)
+            .map(|o| {
+                let range = |n: usize| worst(&points[..n], o) - ideal[o];
+                let all = range(points.len());
+                let s = intercepts.as_ref().map_or(range(front), |i| i[o]);
+                if s > 1e-6 && s.is_finite() { s } else if all > 1e-12 { all } else { 1.0 }
+            })
+            .collect();
+        for p in &mut points {
+            for o in 0..m {
+                p[o] = (p[o] - ideal[o]) / scale[o];
+            }
+        }
+        points
+    }
+}
+
+/// Where the hyperplane through the rows of `a` crosses each axis: 1/x for `a x = 1`, by Gaussian
+/// elimination. `None` if the rows are dependent or an intercept isn't positive.
+fn intercepts(mut a: Vec<Vec<f64>>) -> Option<Vec<f64>> {
+    let m = a.len();
+    let size = a.iter().flatten().fold(0.0f64, |s, v| s.max(v.abs()));
+    a.iter_mut().for_each(|row| row.push(1.0));
+    for c in 0..m {
+        let pivot = (c..m).max_by(|&i, &j| a[i][c].abs().total_cmp(&a[j][c].abs()))?;
+        a.swap(c, pivot);
+        if a[c][c].abs().partial_cmp(&(1e-12 * size)) != Some(std::cmp::Ordering::Greater) {
+            return None;
+        }
+        for i in 0..m {
+            if i != c {
+                let factor = a[i][c] / a[c][c];
+                for k in c..=m {
+                    a[i][k] -= factor * a[c][k];
+                }
+            }
         }
     }
-    idx.iter()
-        .map(|&i| {
-            (0..m)
-                .map(|o| {
-                    let range = nadir[o] - ideal[o];
-                    if range > f64::EPSILON { (val(i, o) - ideal[o]) / range } else { 0.0 }
-                })
-                .collect()
-        })
-        .collect()
+    (0..m).map(|i| Some(a[i][i] / a[i][m]).filter(|v| *v > 0.0 && v.is_finite())).collect()
 }
 
 /// Nearest reference point by perpendicular distance from `point` to the line through the origin
@@ -744,5 +809,64 @@ mod tests {
         ga.run(2_000);
         let keys: std::collections::HashSet<_> = ga.get_archive().iter().map(|s| crate::core::GenomeKey(&s.solution)).collect();
         assert_eq!(keys.len(), ga.get_archive().len());
+    }
+
+    #[test]
+    fn test_intercepts_of_a_known_plane() {
+        // x/2 + y/3 + z/5 = 1 through three points that aren't on the axes.
+        let on_plane = |x: f64, y: f64| vec![x, y, 5.0 * (1.0 - x / 2.0 - y / 3.0)];
+        let found = intercepts(vec![on_plane(1.5, 0.3), on_plane(0.2, 2.0), on_plane(0.1, 0.4)]).unwrap();
+        for (got, want) in found.iter().zip([2.0, 3.0, 5.0]) {
+            assert!((got - want).abs() < 1e-9, "{found:?}");
+        }
+        assert_eq!(intercepts(vec![vec![1.0, 2.0], vec![2.0, 4.0]]), None, "dependent rows");
+        assert_eq!(intercepts(vec![vec![1.0, 0.0], vec![3.0, 1.0]]), None, "a negative intercept");
+        assert_eq!(intercepts(vec![vec![0.0; 2]; 2]), None);
+    }
+
+    /// A flat front lands on the reference points' own plane (coordinates summing to 1) whatever
+    /// its scale and offset, and a far-away dominated point doesn't change that.
+    #[test]
+    fn test_normalization_maps_a_flat_front_onto_the_reference_plane() {
+        let (size, offset) = ([2.0, 30.0, 0.5], [-7.0, 100.0, 3.0]);
+        let mut points: Vec<Vec<f64>> =
+            das_dennis(3, 4).iter().map(|r| (0..3).map(|o| offset[o] + size[o] * r[o]).collect()).collect();
+        let front = points.len();
+        points.push((0..3).map(|o| offset[o] + 50.0 * size[o]).collect());
+        let mut normalizer = Normalizer::default();
+        let scaled = normalizer.normalize(points, front, true);
+        for (p, r) in scaled.iter().zip(das_dennis(3, 4)) {
+            assert!(p.iter().zip(&r).all(|(a, b)| (a - b).abs() < 1e-9), "{p:?} is not {r:?}");
+        }
+        assert!(scaled[front].iter().all(|v| (v - 50.0).abs() < 1e-9));
+        // The scale is remembered: a later front covering one corner is placed on the same plane.
+        let corner = vec![(0..3).map(|o| offset[o] + size[o] * [0.8, 0.1, 0.1][o]).collect()];
+        let p = normalizer.normalize(corner, 1, true).remove(0);
+        assert!((p.iter().sum::<f64>() - 1.0).abs() < 1e-9 && (p[0] - 0.8).abs() < 1e-9, "{p:?}");
+    }
+
+    /// With more reference directions than places, every direction must get its turn.
+    #[test]
+    fn test_equally_crowded_directions_are_chosen_at_random() {
+        let mut problem = dtlz_like();
+        problem.number_of_objectives = 2;
+        problem.direction = Some(vec![-1; 2]);
+        problem.eval_fn = EvalFn::single(|x| vec![x[0], 1.0 - x[0]]);
+        let problem = Arc::new(problem);
+        let mut ga = NSGAIII::new(Arc::clone(&problem), 4, 10, ExecutionMode::Sequential).with_seed(1);
+        let mut kept = [0; 11];
+        for _ in 0..200 {
+            let line = (0..=10).map(|i| {
+                let mut s = Solution::new(Arc::clone(&problem));
+                s.solution = vec![i as f64 / 10.0; problem.solution_length];
+                s.evaluate();
+                s
+            });
+            for s in ga.environmental_selection(line.collect()).0 {
+                kept[(s.solution[0] * 10.0).round() as usize] += 1;
+            }
+        }
+        // 200 * 4 / 11 = 73 expected each, standard deviation 6.8.
+        assert!(kept.iter().all(|&k| (45..=101).contains(&k)), "{kept:?}");
     }
 }

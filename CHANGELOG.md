@@ -11,9 +11,9 @@ solutions yourself, and `ScanProblem` optimizes over large tables without writin
 release changes some signatures; see "Breaking changes" below.
 
 **Bug fixed from earlier versions:** the built-in `dtlz1`–`dtlz7` were not the published DTLZ
-functions, so results from them can't be compared with other libraries. They are now. Seeded runs
-on your own objectives give exactly the same results as in 0.4.0, except with `RowScanEvaluator`
-(see "Fixed").
+functions, so results from them can't be compared with other libraries. They are now. Seeded
+NSGA-II runs on your own objectives give exactly the same results as in 0.4.0, except with
+`RowScanEvaluator` or several constraints (see "Fixed"). Seeded NSGA-III runs change.
 
 ### Added
 
@@ -40,6 +40,14 @@ on your own objectives give exactly the same results as in 0.4.0, except with `R
 
 ### Fixed
 
+- **NSGA-III spreads its front as published.** It scaled objectives by the current range and always
+  favoured the first of equally crowded reference directions. It now uses the paper's intercepts
+  and picks at random. Over 31 seeds on 21 three-objective problems, hypervolume is significantly
+  better on 9 (median on DTLZ5 0.184 → 0.193, C3-DTLZ1 0.18 → 0.29) and worse on 1 (DTLZ6, where
+  both are near 0).
+- **Infeasible solutions are ranked by total violation,** as in the NSGA-II paper. The number of
+  violated constraints used to come first. On 25 constrained test problems (31 seeds) neither rule
+  was significantly better.
 - **Python:** different problems can be optimized in different threads at the same time. They used
   to share one global objective.
 - **Python:** an exception in an objective reaches you as itself. It used to become a

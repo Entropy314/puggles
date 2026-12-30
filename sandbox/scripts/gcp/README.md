@@ -1,5 +1,31 @@
 # Running the benchmark on GCP
 
+## The public suite (`run_suite.sh`)
+
+One command on a fresh, plain Ubuntu 24.04 VM sets everything up, runs the tests, then the benchmarks: quality, overhead and large data on the CPU machine; large populations and large data on the L4. From the repository root:
+
+```bash
+# Tracked files plus the price history that all portfolio files are rebuilt from
+git archive --format=tar --prefix=puggles/sandbox/data/ --add-file=sandbox/data/real_prices.csv --prefix=puggles/ HEAD | gzip > puggles.tgz
+# Both machines switch themselves off after the given number of minutes, so a forgotten one can't run up a bill
+COMMON=(--image-family ubuntu-2404-lts-amd64 --image-project ubuntu-os-cloud --boot-disk-type pd-balanced --no-service-account --no-scopes
+        --metadata startup-script='#!/bin/bash
+shutdown -h +300')
+gcloud compute instances create puggles-bench-c3 --zone us-central1-a --machine-type c3-standard-8 --boot-disk-size 60GB "${COMMON[@]}"
+gcloud compute instances create puggles-bench-l4 --zone us-west1-a --machine-type g2-standard-8 --boot-disk-size 100GB "${COMMON[@]}" \
+  --maintenance-policy TERMINATE --provisioning-model SPOT --instance-termination-action STOP
+gcloud compute scp puggles.tgz sandbox/scripts/gcp/run_suite.sh VM:~ --zone ZONE
+gcloud compute ssh VM --zone ZONE --command 'nohup bash ~/run_suite.sh cpu 31 > /dev/null 2>&1 &'      # or: gpu 31
+gcloud compute scp 'VM:~/results_*.json' sandbox/ --zone ZONE                                          # when ~/DONE exists
+gcloud compute instances delete VM --zone ZONE
+```
+
+- Raise the shutdown limit for a full 31-seed run. If Spot L4s are sold out in one zone, try another.
+- After a Spot preemption, start the VM again (`gcloud compute instances start`): the script resumes by itself.
+- The tables come from the JSON files alone: `python sandbox/bench_suite.py report sandbox/results_*_{cpu,gpu}.json`.
+
+## The older scripts
+
 `run_cpu.sh` and `run_gpu.sh` set up a fresh Ubuntu 24.04 VM (toolchains, Python env, bindings, datasets) and run the suite. Upload the repo as `~/puggles.tgz` (excluding `target/`, `.venv`, `.git`, and `sandbox/data/real_returns_*`; keep `sandbox/data/real_prices.csv`, which regenerates byte-identical datasets) next to the script.
 
 ```bash

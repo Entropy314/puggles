@@ -44,17 +44,16 @@ impl Dominance for ParetoDominance {
         // `has_constraints()` so decision-variable constraints count too — they feed the same
         // `constraint_violation`.
         //
-        //   1. fewer violated constraints wins (feasible therefore beats infeasible);
-        //   2. equally infeasible → the smaller *total violation magnitude* wins. A bare count
-        //      cannot separate "1 metre outside" from "1000 metres outside", and falling
-        //      through to objective comparison here ranks infeasible solutions on objectives
-        //      that are not yet meaningful;
+        //   1. feasible beats infeasible;
+        //   2. both infeasible → the smaller *total violation magnitude* wins, however many
+        //      constraints it is spread over;
         //   3. otherwise → ordinary Pareto comparison on the objectives.
         if problem.has_constraints() {
-            if solution_1.constraint_violation != solution_2.constraint_violation {
-                return if solution_1.constraint_violation < solution_2.constraint_violation { -1 } else { 1 };
+            let (infeasible_1, infeasible_2) = (solution_1.constraint_violation > 0, solution_2.constraint_violation > 0);
+            if infeasible_1 != infeasible_2 {
+                return if infeasible_2 { -1 } else { 1 };
             }
-            if solution_1.constraint_violation > 0 {
+            if infeasible_1 {
                 let (m1, m2) = (
                     solution_1.constraint_violation_magnitude,
                     solution_2.constraint_violation_magnitude,
@@ -108,7 +107,7 @@ impl Dominance for ParetoDominance {
 }
 
 /// Single-objective specialization of [`fast_non_dominated_sort`] (O(N log N) instead of O(N²)).
-/// Reproduces `ParetoDominance`'s M=1 ordering: constraint violations first (only when
+/// Reproduces `ParetoDominance`'s M=1 ordering: feasible first, then total violation (only when
 /// `objective_constraint` is present and non-empty), then the direction-adjusted objective.
 // ponytail: assumes Pareto-style dominance, the only `Dominance` impl. If a non-Pareto
 // `Dominance` is ever added, guard the M=1 branch in `fast_non_dominated_sort` on it.
@@ -119,19 +118,14 @@ fn single_objective_fronts(population: &[Solution]) -> Vec<Vec<usize>> {
     // direction is None it does not negate (treats it as maximize). Mirror that exactly.
     let minimize = problem.direction.as_ref().is_some_and(|d| d[0] == -1);
 
-    // Sort key: smaller `primary` (fewer violations) is better, then smaller violation
-    // magnitude among equally-infeasible solutions, then higher `adj`. Mirrors the three
-    // tiers of `ParetoDominance` exactly so this fast path yields identical fronts.
-    let key = |i: usize| -> (usize, f64, f64) {
-        let primary = if use_constraints { population[i].constraint_violation } else { 0 };
-        // Magnitude only separates solutions that are both infeasible.
-        let magnitude = if use_constraints && primary > 0 {
-            population[i].constraint_violation_magnitude
-        } else {
-            0.0
-        };
+    // Sort key: feasible (`false`) before infeasible, then smaller violation magnitude
+    // among infeasible solutions, then higher `adj`. Mirrors the three tiers of
+    // `ParetoDominance` exactly so this fast path yields identical fronts.
+    let key = |i: usize| -> (bool, f64, f64) {
+        let infeasible = use_constraints && population[i].constraint_violation > 0;
+        let magnitude = if infeasible { population[i].constraint_violation_magnitude } else { 0.0 };
         let obj = population[i].objective_fitness_values[0];
-        (primary, magnitude, if minimize { -obj } else { obj })
+        (infeasible, magnitude, if minimize { -obj } else { obj })
     };
 
     let mut order: Vec<usize> = (0..population.len()).collect();
@@ -148,7 +142,7 @@ fn single_objective_fronts(population: &[Solution]) -> Vec<Vec<usize>> {
     // dominates → an earlier front. Same exact-f64 tie handling as the general path.
     let mut fronts: Vec<Vec<usize>> = Vec::new();
     let mut current: Vec<usize> = Vec::new();
-    let mut prev: Option<(usize, f64, f64)> = None;
+    let mut prev: Option<(bool, f64, f64)> = None;
     for &i in &order {
         let k = key(i);
         if prev == Some(k) {
@@ -233,29 +227,17 @@ fn ens_ss_fronts<D: Dominance + ?Sized>(population: &[Solution], dominance: &D) 
             _ => 1.0,
         })
         .collect();
-    let primary = |i: usize| -> usize {
-        if use_constraints {
-            population[i].constraint_violation
-        } else {
-            0
-        }
-    };
+    let infeasible = |i: usize| use_constraints && population[i].constraint_violation > 0;
     // Violation magnitude, which only separates solutions that are both infeasible.
-    let magnitude = |i: usize| -> f64 {
-        if use_constraints && population[i].constraint_violation > 0 {
-            population[i].constraint_violation_magnitude
-        } else {
-            0.0
-        }
-    };
+    let magnitude = |i: usize| if infeasible(i) { population[i].constraint_violation_magnitude } else { 0.0 };
 
-    // Best-first order: fewer constraint violations, then smaller violation magnitude, then
+    // Best-first order: feasible, then smaller violation magnitude, then
     // adjusted objectives descending (lexicographic), then index. Guarantees a solution can
     // only be dominated by one sorted before it — the invariant ENS relies on.
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| {
-        primary(a)
-            .cmp(&primary(b))
+        infeasible(a)
+            .cmp(&infeasible(b))
             .then_with(|| magnitude(a).partial_cmp(&magnitude(b)).unwrap_or(std::cmp::Ordering::Equal))
             .then_with(|| {
                 for m in 0..n_obj {
