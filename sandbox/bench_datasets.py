@@ -650,11 +650,10 @@ def driver(args):
             continue
         nfe, runs = int(opt.get("--nfe", nfe)), int(opt.get("--runs", runs))
         for mode in ["multi", "single"]:
-            for lib in libs:
-                if mode == "multi" and lib in SINGLE_ONLY:
-                    continue
-                for run in range(runs):
-                    if (lib, size, mode, run + 1) in finished:
+            gave_up = set()  # libraries whose remaining runs would fail the same way
+            for run in range(runs):
+                for lib in random.Random(run).sample(libs, len(libs)):  # drift hits every library alike
+                    if (lib, size, mode, run + 1) in finished or lib in gave_up or (mode == "multi" and lib in SINGLE_ONLY):
                         continue
                     r = run_one(lib, size, mode, nfe, seed=run + 1, prefix=prefix)
                     records.append(r)
@@ -662,7 +661,7 @@ def driver(args):
                           f"opt={fmt(r.get('opt_ms'))}ms mem={fmt(r.get('peak_mb'), 0)}MB "
                           f"{r.get('err', '')[-200:]}", flush=True)
                     if r["status"] in ("timeout", "not built", "no GPU"):
-                        break  # remaining runs would fail the same way
+                        gave_up.add(lib)
                     json.dump({"records": records}, open(out, "w"))  # checkpoint
     add_hypervolume(records)
     hw = hardware()

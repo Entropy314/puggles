@@ -397,13 +397,13 @@ def driver(args):
         if size not in sizes:
             continue
         nfe, runs = int(opt.get("--nfe", nfe)), int(opt.get("--runs", runs))
-        for lib in libs:
-            if lib in too_slow:
-                records.append({"lib": lib, "size": size, "nfe": nfe, "seed": 1, "status": "skipped (timed out at a smaller size)"})
-                print(f"{size:>6} {lib:<17} skipped (timed out at a smaller size)", flush=True)
-                continue
-            for run in range(runs):
-                if (lib, size, run + 1) in finished:
+        for lib in too_slow & set(libs):
+            records.append({"lib": lib, "size": size, "nfe": nfe, "seed": 1, "status": "skipped (timed out at a smaller size)"})
+            print(f"{size:>6} {lib:<17} skipped (timed out at a smaller size)", flush=True)
+        gave_up = set(too_slow)
+        for run in range(runs):
+            for lib in random.Random(run).sample(libs, len(libs)):  # drift hits every library alike
+                if (lib, size, run + 1) in finished or lib in gave_up:
                     continue
                 r = run_one(lib, size, nfe, seed=run + 1)
                 records.append(r)
@@ -411,7 +411,7 @@ def driver(args):
                       f"mem={fmt(r.get('peak_mb'), 0)}MB {r.get('err', '')[-200:]}", flush=True)
                 if r["status"] in ("timeout", "not built", "no GPU"):
                     too_slow.add(r["lib"]) if r["status"] == "timeout" else None
-                    break  # remaining runs would fail the same way
+                    gave_up.add(lib)
                 json.dump({"records": records}, open(out, "w"))  # checkpoint
     greedy = {s: run_greedy(s) for s in sizes}
     add_hypervolume(records, greedy)
