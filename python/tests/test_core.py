@@ -435,3 +435,83 @@ def test_nsga3_takes_operator_settings_and_modes_are_checked(problem):
     for algorithm in ALGORITHMS:
         with pytest.raises(ValueError, match="unknown execution_mode"):
             algorithm(problem, execution_mode="quantum")
+
+
+# -- ScanProblem -----------------------------------------------------------------------------
+
+def scan_table(np, rows=9_001, cols=6):
+    return np.random.default_rng(3).normal(0.001, 0.02, (rows, cols))
+
+
+def mean_variance(s, n):
+    mean = s[0] / n
+    return [-mean, s[1] / n - mean**2]
+
+
+def test_scan_problem_matches_the_same_objective_in_numpy():
+    np = pytest.importorskip("numpy")
+    data = scan_table(np)
+    p = pg.ScanProblem(data, ["r", "r^2", "|r|", "min(r,0)^2"], lambda s, n: list(s / n), number_of_objectives=4, device="cpu")
+    ga = pg.NSGAII(p, population_size=30, seed=1)
+    ga.run(90)
+    assert p.device.startswith("CPU") and "9001" in repr(p)
+    for s in ga.get_population():
+        r = data @ (np.array(s.variables) / sum(s.variables))
+        expected = [r.mean(), (r**2).mean(), abs(r).mean(), (np.minimum(r, 0) ** 2).mean()]
+        assert s.objectives == pytest.approx(expected, rel=1e-11, abs=1e-15)
+
+
+@pytest.mark.parametrize("algorithm", ALGORITHMS)
+def test_scan_problem_constraints_and_seeds(algorithm):
+    np = pytest.importorskip("numpy")
+    data = scan_table(np)
+
+    def finish(s, n):
+        cost, variance = mean_variance(s, n)
+        return [cost, variance, variance - 1e-4]  # g: variance at most 1e-4
+
+    runs = []
+    for table in (data, np.asfortranarray(data), data.tolist()):  # used in place, or converted
+        p = pg.ScanProblem(table, ["r", "r^2"], finish, 2, number_of_constraints=1, device="cpu")
+        ga = algorithm(p, population_size=24, seed=5)
+        ga.run(1_000)
+        runs.append(everything(ga))
+        assert all(s.feasible and s.objectives[1] <= 1e-4 for s in ga.get_archive())
+    assert runs[0] == runs[1] == runs[2]
+
+
+def test_scan_problem_reports_mistakes():
+    np = pytest.importorskip("numpy")
+    data = scan_table(np, 50)
+    make = lambda d=data, sums=("r", "r^2"), f=mean_variance, m=2, **kw: pg.ScanProblem(d, list(sums), f, m, **kw)  # noqa: E731
+    for bad, match in [
+        (lambda: make(sums=["r^3"]), "unknown sum"),
+        (lambda: make(d=data[0]), "2-D"),
+        (lambda: make(d=np.where(data == data[7, 2], np.nan, data)), "row 7, column 2"),
+        (lambda: make(device="tpu"), "unknown device"),
+        (lambda: pg.NSGAII(make(m=3), population_size=10).run(10), r"must return 3 array"),
+        (lambda: pg.NSGAII(make(f=lambda s, n: s.T), population_size=10).run(10), r"got shape \[10, 2\]"),
+    ]:
+        with pytest.raises(ValueError, match=match):
+            bad()
+    with pytest.raises(KeyError):
+        pg.NSGAII(make(f=lambda s, n: {}["missing"]), population_size=10).run(10)
+    one = make(sums=["|r|"], f=lambda s, n: s[0] / n, m=1)  # one output may be a flat array
+    pg.NSGAII(one, population_size=10).run(20)
+
+
+def test_scan_problem_on_the_gpu_matches_the_cpu():
+    np = pytest.importorskip("numpy")
+    data = scan_table(np, 20_000)
+    try:
+        gpu = pg.ScanProblem(data, ["r", "r^2"], mean_variance, 2, device="gpu")
+    except RuntimeError as e:
+        if "no GPU adapter" not in str(e):
+            raise
+        pytest.skip(str(e))
+    assert not gpu.device.startswith("CPU")
+    ga = pg.NSGAII(gpu, population_size=30, seed=1)
+    ga.run(300)
+    for s in ga.get_archive():
+        r = data @ (np.array(s.variables) / sum(s.variables))
+        assert s.objectives == pytest.approx([-r.mean(), r.var()], abs=1e-7)

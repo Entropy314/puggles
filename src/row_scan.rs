@@ -7,7 +7,8 @@
 //! still in cache. It is the CPU counterpart of `GpuEvaluator::with_partials`.
 //!
 //! Attach it like any device backend and run in `ExecutionMode::GPU` (meaning "use the attached
-//! batch evaluator") or `ExecutionMode::Auto`.
+//! batch evaluator") or `ExecutionMode::Auto`. If your objective is built from sums of `weights ·
+//! row`, [`crate::scan`] is faster and needs no kernel.
 //!
 //! ```
 //! use puggles::{core::*, gatypes::*, genetic_algorithms_v2::*, row_scan::RowScanEvaluator};
@@ -42,6 +43,30 @@ use std::sync::Arc;
 
 /// Rows per Rayon task: big enough to amortize task overhead, small enough to balance.
 const BLOCK_ROWS: usize = 4096;
+/// Blocks are larger than that when there would be more than this many, as each keeps its own sums.
+const MAX_BLOCKS: usize = 256;
+
+/// `scan(rows, acc)` over blocks of rows on every thread, with the blocks' `width` sums added up.
+///
+/// The blocks depend only on the data and are added in order, so the result is the same to the
+/// last bit whatever the thread count and scheduling.
+pub(crate) fn sum_blocks(data: &[f64], cols: usize, width: usize, scan: impl Fn(&[f64], &mut [f64]) + Sync) -> Vec<f64> {
+    let block_rows = BLOCK_ROWS.max((data.len() / cols).div_ceil(MAX_BLOCKS));
+    let scan_block = |rows: &[f64]| {
+        let mut acc = vec![0.0; width];
+        scan(rows, &mut acc);
+        acc
+    };
+    if data.len() <= block_rows * cols {
+        return scan_block(data); // not worth handing to another thread
+    }
+    let blocks: Vec<Vec<f64>> = data.par_chunks(block_rows * cols).map(scan_block).collect();
+    let mut total = vec![0.0; width];
+    for block in blocks {
+        total.iter_mut().zip(block).for_each(|(t, b)| *t += b);
+    }
+    total
+}
 
 /// Map-reduce evaluator over a row-major `rows × cols` f64 dataset.
 ///
@@ -86,27 +111,13 @@ where
         self.count.fetch_add(solutions.len(), Ordering::Relaxed);
         let prepared: Vec<Vec<f64>> = solutions.iter().map(|s| (self.prepare)(s)).collect();
         let (pop, k) = (prepared.len(), self.k);
-        let sums = self
-            .data
-            .par_chunks(BLOCK_ROWS * self.cols)
-            .fold(
-                || vec![0.0; pop * k],
-                |mut acc, block| {
-                    for row in block.chunks_exact(self.cols) {
-                        for (w, a) in prepared.iter().zip(acc.chunks_exact_mut(k)) {
-                            (self.kernel)(w, row, a);
-                        }
-                    }
-                    acc
-                },
-            )
-            .reduce(
-                || vec![0.0; pop * k],
-                |mut a, b| {
-                    a.iter_mut().zip(b).for_each(|(x, y)| *x += y);
-                    a
-                },
-            );
+        let sums = sum_blocks(&self.data, self.cols, pop * k, |rows, acc| {
+            for row in rows.chunks_exact(self.cols) {
+                for (w, a) in prepared.iter().zip(acc.chunks_exact_mut(k)) {
+                    (self.kernel)(w, row, a);
+                }
+            }
+        });
         sums.chunks_exact(k).map(|s| (self.finish)(s)).collect()
     }
 
@@ -159,5 +170,11 @@ mod tests {
             assert!((g[0] - s / rows as f64).abs() < 1e-12 && (g[1] - s2 / rows as f64).abs() < 1e-12);
         }
         assert_eq!(ev.evaluated_count(), sols.len());
+
+        // Threads used to add their blocks in whatever order they finished.
+        for threads in [1, 3, 8] {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            assert_eq!(pool.install(|| ev.evaluate_batch(&sols)), got);
+        }
     }
 }

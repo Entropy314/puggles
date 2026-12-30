@@ -361,7 +361,8 @@ pub struct Solution {
     /// 1.0 or 0.0 per objective bound (`objective_constraint`): satisfied or not.
     pub constraint_values: ObjVec,
     /// The `g(x)` values the objective returned after its objectives, feasible when `<= 0`.
-    pub returned_constraints: ObjVec,
+    /// A `Vec` (free to clone while empty) because most problems have none.
+    pub returned_constraints: Vec<f64>,
     pub evaluated: bool, // default false
     pub constraint_violation: usize, // default 0
     /// Total magnitude of constraint violation — how *far* outside the feasible region this
@@ -389,7 +390,7 @@ impl Solution {
             problem,
             objective_fitness_values: ObjVec::new(),
             constraint_values: ObjVec::new(),
-            returned_constraints: ObjVec::new(),
+            returned_constraints: Vec::new(),
             evaluated: false,
             constraint_violation: 0,
             constraint_violation_magnitude: 0.0,
@@ -522,7 +523,7 @@ impl Solution {
             "the objective returned {} values, but the problem has {m} objective(s) and {k} returned constraint(s)",
             outputs.len()
         );
-        self.returned_constraints = outputs.drain(m..).collect();
+        self.returned_constraints = outputs.split_off(m);
         self.objective_fitness_values = outputs.into();
         self.evaluated = true;
         self.constraint_values = self.evaluate_constraints().into();

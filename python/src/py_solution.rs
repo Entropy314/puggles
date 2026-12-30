@@ -42,7 +42,7 @@ impl PySolution {
             variables: sol.solution.clone(),
             objectives: sol.objective_fitness_values.to_vec(),
             constraints: sol.constraint_values.to_vec(),
-            returned_constraints: sol.returned_constraints.to_vec(),
+            returned_constraints: sol.returned_constraints.clone(),
             evaluated: sol.evaluated,
             feasible: sol.feasible,
             constraint_violation: sol.constraint_violation,

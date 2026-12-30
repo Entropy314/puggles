@@ -13,10 +13,11 @@ use std::sync::Arc;
 #[cfg(feature = "gpu")]
 use crate::py_gpu::PyGpuProblem;
 use crate::py_problem::{reraise, PyProblem};
+use crate::py_scan::PyScanProblem;
 use crate::py_recorder::{gpu_snapshot, hold_with_gil, native_recorder, GpuEval};
 use crate::py_solution::PySolution;
 
-/// What a run needs from a `Problem` or `GpuProblem`.
+/// What a run needs from any of the problem classes.
 pub(crate) struct StoreData {
     pub(crate) problem: Arc<Problem>,
     /// See [`crate::py_problem::ProblemStore::needs_gil`].
@@ -38,6 +39,10 @@ pub(crate) fn extract_store(py: Python<'_>, obj: &Py<PyAny>) -> PyResult<StoreDa
         let store = &p.borrow(py).store;
         return Ok(StoreData { problem: Arc::clone(&store.problem), needs_gil: store.needs_gil, gpu: None });
     }
+    if let Ok(p) = obj.extract::<Py<PyScanProblem>>(py) {
+        let store = &p.borrow(py).store;
+        return Ok(StoreData { problem: Arc::clone(&store.problem), needs_gil: store.needs_gil, gpu: None });
+    }
     #[cfg(feature = "gpu")]
     if let Ok(p) = obj.extract::<Py<PyGpuProblem>>(py) {
         let p = p.borrow(py);
@@ -47,7 +52,7 @@ pub(crate) fn extract_store(py: Python<'_>, obj: &Py<PyAny>) -> PyResult<StoreDa
             gpu: Some(Arc::clone(&p.evaluator)),
         });
     }
-    Err(PyTypeError::new_err("problem must be a Problem or GpuProblem instance"))
+    Err(PyTypeError::new_err("problem must be a Problem, GpuProblem or ScanProblem"))
 }
 
 pub(crate) fn parse_mode(name: &str) -> PyResult<ExecutionMode> {

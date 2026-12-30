@@ -47,7 +47,7 @@ BINARIES = {
     "puggles-cubecl": os.path.join(HERE, "target/release/examples/bench_cubecl"),
     "puggles-cuda": os.path.join(HERE, "..", "puggles-cuda/target/release/examples/bench_cuda"),
 }
-PY_LIBS = ["puggles-py", "puggles-py-batch", "puggles-py-numba", "puggles-py-cfunc", "puggles-py-torch",
+PY_LIBS = ["puggles-py-scan", "puggles-py-scan-gpu", "puggles-py", "puggles-py-batch", "puggles-py-numba", "puggles-py-cfunc", "puggles-py-torch",
            "puggles-py-gpu", "puggles-py-jax", "pymoo", "pymoo-numba", "platypus", "deap"]
 SINGLE_ONLY = {"genevo", "ga"}
 TIMEOUT_S = 900
@@ -56,6 +56,7 @@ NAMES = {
     "puggles-gpu": "puggles (native, GPU)", "genevo": "genevo", "ga": "genetic_algorithm",
     "puggles-rowscan": "puggles (native, CPU row scan)", "puggles-auto": "puggles (native, Auto)",
     "puggles-cubecl": "puggles (native, CubeCL GPU)", "puggles-cuda": "puggles (native, CUDA, Rust-CUDA)",
+    "puggles-py-scan": "puggles (py, ScanProblem CPU)", "puggles-py-scan-gpu": "puggles (py, ScanProblem GPU)",
     "puggles-py": "puggles (py)", "puggles-py-batch": "puggles (py, batch)",
     "puggles-py-numba": "puggles (py, numba batch)", "pymoo-numba": "pymoo (numba)",
     "puggles-py-cfunc": "puggles (py, numba cfunc, 8 threads)", "puggles-py-torch": "puggles (py, torch batch)",
@@ -289,6 +290,23 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec
     return shader, min(max(-(-T // 1024), 1), 256)
 
 
+def run_puggles_py_scan(multi, nfe, seed, device):
+    """The built-in per-row sums: no kernel to write, `finish` runs once per generation."""
+    import puggles as pg
+
+    def finish(s, n):
+        global EVALS
+        EVALS += s.shape[1]
+        mean = s[0] / n
+        var = np.maximum(s[1] / n - mean * mean, 0.0)
+        return [var, -mean] if multi else -mean / np.sqrt(np.where(var > 0, var, np.inf))
+
+    p = pg.ScanProblem(R, ["r", "r^2"], finish, 2 if multi else 1, device=device)
+    ga = pg.NSGAII(p, population_size=POP, seed=seed)
+    ga.run(nfe)
+    return [list(s.objectives) for s in ga.get_archive()]
+
+
 def run_puggles_py_gpu(multi, nfe, seed):
     global EVALS
     import puggles as rp
@@ -444,6 +462,8 @@ def worker(lib, path, mode, nfe, seed):
         "puggles-py-torch": lambda: run_puggles_py(multi, nfe, seed, True, torch_batch(multi)),
         "puggles-py-jax": lambda: run_puggles_py(multi, nfe, seed, True, kw),
         "puggles-py-gpu": lambda: run_puggles_py_gpu(multi, nfe, seed),
+        "puggles-py-scan": lambda: run_puggles_py_scan(multi, nfe, seed, "cpu"),
+        "puggles-py-scan-gpu": lambda: run_puggles_py_scan(multi, nfe, seed, "gpu"),
         "pymoo": lambda: run_pymoo(multi, nfe, seed),
         "pymoo-numba": lambda: run_pymoo(multi, nfe, seed),
         "platypus": lambda: run_platypus(multi, nfe, seed),

@@ -56,8 +56,8 @@ pub struct NSGAIII {
     execution_mode: ExecutionMode,
     selector: CrowdingTournamentSelector,
     dominance: ParetoDominance,
-    mutation_manager: MutationManager,
-    crossover_manager: CrossoverManager,
+    pub mutation_manager: MutationManager,
+    pub crossover_manager: CrossoverManager,
     rng: SmallRng,
     reference_points: Vec<Vec<f64>>,
     /// The uniform Das–Dennis grid, kept so a focus can be cleared.

@@ -11,6 +11,7 @@ mod py_operators;
 mod py_problem;
 mod py_recorder;
 mod py_run;
+mod py_scan;
 mod py_solution;
 mod py_types;
 
@@ -24,6 +25,7 @@ fn _puggles(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<py_types::PyInteger>()?;
     m.add_class::<py_types::PyBitBinary>()?;
     m.add_class::<py_problem::PyProblem>()?;
+    m.add_class::<py_scan::PyScanProblem>()?;
     m.add_class::<py_solution::PySolution>()?;
     m.add_class::<py_nsgaii::PyNSGAII>()?;
     m.add_class::<py_nsga3::PyNSGAIII>()?;

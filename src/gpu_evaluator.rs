@@ -153,6 +153,18 @@ impl GpuEvaluator {
             .await
             .map_err(|e| ConfigError::new(format!("could not open the GPU {}: {e}", info.name)))?;
 
+        let limits = device.limits();
+        let most = limits.max_buffer_size.min(limits.max_storage_buffer_binding_size as u64);
+        let bytes = std::mem::size_of_val(data) as u64;
+        if bytes > most {
+            return Err(ConfigError::new(format!(
+                "the data takes {} MB as f32, more than the {} MB the GPU {} can use at once",
+                bytes >> 20,
+                most >> 20,
+                info.name
+            )));
+        }
+
         // Without a scope, wgpu panics on a shader that doesn't compile or match the bindings.
         device.push_error_scope(wgpu::ErrorFilter::Validation);
 

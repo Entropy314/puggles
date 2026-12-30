@@ -73,7 +73,7 @@ fn returned_constraints_match_variable_constraints() {
         assert_eq!(data(&ga.population), data(&expected.population));
         assert_eq!(data(ga.get_archive()), data(expected.get_archive()));
         for s in ga.get_archive() {
-            assert_eq!(s.returned_constraints.as_slice(), g(&s.solution));
+            assert_eq!(s.returned_constraints, g(&s.solution));
             assert!(s.feasible && s.solution[0] >= 0.3 && s.solution[1] <= 0.8);
         }
     }
