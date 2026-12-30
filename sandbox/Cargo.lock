@@ -3529,7 +3529,7 @@ dependencies = [
 
 [[package]]
 name = "puggles"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "pollster",
  "rand 0.8.6",

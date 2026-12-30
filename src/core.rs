@@ -9,9 +9,12 @@ use std::sync::Arc;
 /// multi-objective work, so a `Solution` clone allocates nothing for them (genes stay a `Vec`).
 pub type ObjVec = SmallVec<[f64; 4]>;
 
+/// The function type inside a [`VariableConstraint`].
+pub type ConstraintFn = dyn Fn(&Vec<f64>) -> f64 + Send + Sync;
+
 /// A decision-variable constraint `g(x) <= 0`; see [`Problem::variable_constraints`].
 #[derive(Clone)]
-pub struct VariableConstraint(pub Arc<dyn Fn(&Vec<f64>) -> f64 + Send + Sync>);
+pub struct VariableConstraint(pub Arc<ConstraintFn>);
 
 impl std::fmt::Debug for VariableConstraint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

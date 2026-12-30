@@ -21,10 +21,7 @@ use std::time::{Duration, Instant};
 pub const ABI_VERSION: u32 = 1;
 
 /// The name of the Python capsule that carries a [`Recorder`].
-pub const CAPSULE_NAME: &CStr = match CStr::from_bytes_with_nul(b"puggles.recorder.v1\0") {
-    Ok(name) => name,
-    Err(_) => panic!("capsule name must be NUL-terminated"),
-};
+pub const CAPSULE_NAME: &CStr = c"puggles.recorder.v1";
 
 /// A borrowed UTF-8 string; a null `ptr` means "none".
 #[repr(C)]

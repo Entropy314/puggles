@@ -7,6 +7,8 @@ A multi-objective evolutionary optimization library written in Rust. Implements 
 > **Full documentation:** see [GUIDE.md](GUIDE.md) for walkthroughs, the complete API, and configuration reference. Release notes: [CHANGELOG.md](CHANGELOG.md).
 >
 > **Upgrading from 0.1.0–0.3.0:** the default mutation in those releases could only *decrease* a value, which biased every search with real or integer variables toward the lower bounds. This is fixed since 0.3.1; rerun anything whose optimum may not sit at the lower bounds.
+>
+> **Upgrading to 0.5:** objectives can now be closures, and a few signatures changed. [CHANGELOG.md](CHANGELOG.md) lists what to edit.
 
 ---
 
@@ -14,10 +16,10 @@ A multi-objective evolutionary optimization library written in Rust. Implements 
 
 ```toml
 [dependencies]
-puggles = "0.4"
+puggles = "0.5"
 # Optional features, all off by default:
-# puggles = { version = "0.4", features = ["plot"] }  # browser plots and a live dashboard (adds serde_json)
-# puggles = { version = "0.4", features = ["gpu"] }   # GPU evaluation via wgpu
+# puggles = { version = "0.5", features = ["plot"] }  # browser plots and a live dashboard (adds serde_json)
+# puggles = { version = "0.5", features = ["gpu"] }   # GPU evaluation via wgpu
 ```
 
 | Feature | Adds | Dependencies |
@@ -36,7 +38,8 @@ use puggles::core::Problem;
 use puggles::gatypes::{Real, SolutionDataTypes};
 use puggles::genetic_algorithms_v2::{ExecutionMode, NSGAII};
 
-// Objective: minimize two conflicting functions. Returns one value per objective.
+// Objective: minimize two conflicting functions. Returns one value per objective. Closures that
+// capture data work too.
 fn objectives(x: &Vec<f64>) -> Vec<f64> {
     let f1 = x[0] * x[0] + x[1] * x[1];
     let f2 = (x[0] - 1.0).powi(2) + (x[1] - 1.0).powi(2);
@@ -105,7 +108,17 @@ let problem = Problem::new(/* ... */).with_permutation_encoding();
 
 ## Constraints
 
-Constraints are bounds on the objective values after evaluation: `objective[i] <op> bound`, where `<op>` is one of `<`, `>`, `<=`, `>=`, `==`, `!=`. Pass one entry per objective (`None` = unconstrained).
+**Returned with the objectives.** The simplest way: return each constraint `g(x) <= 0` after the objectives, and say how many there are. This works with every kind of evaluation, including batches and the GPU:
+
+```rust
+// Minimize x² + y² subject to x + y >= 1.
+let objective = |x: &Vec<f64>| vec![x[0] * x[0] + x[1] * x[1], 1.0 - x[0] - x[1]];
+let problem = Problem::new(2, 1, None, None, None, types, objective).with_constraints(1);
+```
+
+`sol.returned_constraints` holds the values.
+
+**Bounds on the objective values** after evaluation: `objective[i] <op> bound`, where `<op>` is one of `<`, `>`, `<=`, `>=`, `==`, `!=`. Pass one entry per objective (`None` = unconstrained).
 
 ```rust
 let problem = Arc::new(Problem::new(
@@ -122,7 +135,7 @@ let problem = Arc::new(Problem::new(
 ));
 ```
 
-Constraints on the decision variables, `g(x) <= 0`, attach with a builder:
+**Separate functions of the variables**, `g(x) <= 0`, attach with a builder:
 
 ```rust
 let problem = Problem::new(/* ... */)
@@ -161,6 +174,22 @@ let front = ga.get_archive();
 ## Reproducible runs
 
 `with_seed(seed)` (on both optimizers) seeds the initial population, crossover, mutation and selection, so a run repeats exactly — pair it with `ExecutionMode::Sequential`, since multithreaded evaluation interleaves non-deterministically. To pause and resume a run, see [Checkpoint & resume](#checkpoint--resume).
+
+---
+
+## Evaluate solutions yourself: ask and tell
+
+When the objective lives somewhere else (a cluster, a lab, another program), take the solutions out and report the results back. The loop gives the same front as `run` with the same seed:
+
+```rust
+while ga.get_nfe() < 10_000 {
+    let solutions = ga.ask(10_000 - ga.get_nfe());   // Vec<Vec<f64>>, one generation at most
+    let outputs = evaluate_elsewhere(&solutions);    // objectives, then constraints
+    ga.tell(outputs)?;
+}
+```
+
+Both optimizers have it. See [`NSGAII::ask`](src/genetic_algorithms_v2.rs).
 
 ---
 
@@ -205,7 +234,23 @@ On construction the evaluator prints the selected adapter to stderr (`puggles: G
 
 ## Objectives that scan a large dataset
 
-When an objective reads a whole dataset (returns, call logs, sensor history), evaluating one solution at a time streams the data once per solution: at 1 GB and a population of 100, that is ~90 GB of memory traffic per generation. A *map-reduce* evaluator reads each row once per generation and updates every solution's accumulator while the row is in cache. Both versions implement [`BatchEvaluator`](src/core.rs) and attach with `with_batch_evaluator`:
+When an objective reads a whole dataset (returns, call logs, sensor history), evaluating one solution at a time streams the data once per solution: at 1 GB and a population of 100, that is ~90 GB of memory traffic per generation. The evaluators here read each row once per generation for the whole population.
+
+**Sums of `weights · row`** cover portfolios and other linear models. [`scan::Scan`](src/scan.rs) needs no kernel: pick the sums over all rows (`r`, `r²`, `|r|`, `min(r,0)²`) and turn them into objectives. It runs on every CPU core with SIMD, on the GPU, or decides by itself:
+
+```rust
+use puggles::scan::{RowSum, Scan, ScanDevice};
+
+let scan = Scan::try_new(returns, assets, vec![RowSum::Sum, RowSum::SumOfSquares], true, ScanDevice::Auto)?;
+problem.eval_fn = Arc::new(scan).objective(|s, n| {
+    let n = n as f64;
+    let mean: Vec<f64> = s[0].iter().map(|r| r / n).collect();   // s[sum][solution]
+    let variance = s[1].iter().zip(&mean).map(|(r2, m)| r2 / n - m * m).collect();
+    vec![variance, mean]
+});
+```
+
+**Any other per-row work** needs a kernel, in Rust or WGSL. Both versions implement [`BatchEvaluator`](src/core.rs) and attach with `with_batch_evaluator`:
 
 | Evaluator | Where | Notes |
 | --- | --- | --- |
@@ -232,14 +277,12 @@ On a 1 GB dataset this ran 9–11× faster than the per-solution path on 8 cores
 
 ## Built-in benchmark objectives
 
-[`benchmark_objective_functions`](src/benchmark_objective_functions.rs) ships standard test functions usable directly as objectives: `parabloid_5`, `parabloid_5_loc`, `parabloid_hyper_5`, `simple_objective`, `xyz_objective`, and `dtlz1`–`dtlz7` (note `dtlz4` takes an extra `alpha` argument, so wrap it in a closure to use as an objective).
-
-> **Not the textbook DTLZ.** These return `n - 1` objectives for `n` variables and fix `k = n - 5`, so they need `n >= 6` and their fronts differ from published DTLZ results. Use them for smoke tests; for comparisons against the literature, write the standard definition inline (as `sandbox/bench_dtlz.py` does).
+[`benchmark_objective_functions`](src/benchmark_objective_functions.rs) ships the standard test problems `zdt1`–`zdt4`, `zdt6` and `dtlz1`–`dtlz7` (any number of objectives), checked against pymoo's, plus a few small functions for smoke tests.
 
 ```rust
 use puggles::benchmark_objective_functions::dtlz2;
 let problem = Arc::new(Problem::new(12, 3, None, None, Some(vec![-1; 3]),
-    types, dtlz2));
+    types, |x| dtlz2(x, 3)));
 ```
 
 ---
@@ -250,12 +293,12 @@ Beyond a fixed evaluation budget, a run can stop when it stops improving:
 
 ```rust
 ga.run_until_converged(max_nfe, patience, epsilon);          // per-objective-best plateau
-ga.run_until_hv_converged(max_nfe, patience, epsilon, [11.0, 11.0]); // hypervolume plateau (2 objectives)
+ga.run_until_hv_converged(max_nfe, patience, epsilon, [11.0, 11.0]); // hypervolume plateau
 ```
 
 Hypervolume is diversity-aware: it responds to the front filling in, not just extending.
 `ga.archive_hypervolume(reference)` reports it directly, and `puggles::metrics` also provides
-`igd` and `spacing`.
+`hypervolume` for any number of objectives, `igd`, `igd_plus` and `spacing`.
 
 ---
 

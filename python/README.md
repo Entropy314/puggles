@@ -58,13 +58,23 @@ pymoo's NSGA-III, in about a sixth of the time. The exact maximum is 0.807.
 > **Upgrading from 0.1.0–0.3.0:** the default mutation in those releases could only *decrease* a
 > value, which biased every search with real or integer variables toward the lower bounds. This is
 > fixed since 0.3.1. Rerun anything whose optimum may not sit at the lower bounds.
+>
+> **Upgrading to 0.5:** `dtlz1`–`dtlz7` are now the published functions and return other values than
+> before. The [changelog](https://github.com/Entropy314/puggles/blob/master/CHANGELOG.md) lists the
+> other changes.
 
 ## Features
 
 - **NSGA-II** and **NSGA-III** (reference-point based; prefer it for 3+ objectives)
 - **Real, Integer, and Binary** decision variables, mixable in one problem
-- **Constraints** — bounds on objective values (`objective_constraints` + `constraint_operands`,
-  e.g. `[1.0]` with `["<"]`); feasible solutions always beat infeasible ones
+- **Constraints** — return them after the objectives, `g(x) <= 0`, and pass
+  `number_of_constraints=`. This works with every kind of objective. Bounds on objective values
+  (`objective_constraints` + `constraint_operands`) work too. Feasible solutions always beat
+  infeasible ones.
+- **Ask and tell** — `ga.ask()` returns the next solutions as an array and `ga.tell(F)` takes your
+  results, for objectives that run on a cluster, in a lab or in another program
+- **Big tables** — `ScanProblem` optimizes sums over the rows of a table at native speed, on all
+  CPU cores or the GPU ([see below](#objectives-that-scan-a-large-dataset))
 - **Batch objectives** — `batch_objective_function=f` evaluates a whole population per call,
   amortizing the GIL. ~1.8× on an expensive objective; a wash on a cheap one. Works with both
   `NSGAII` and `NSGAIII`.
@@ -77,9 +87,9 @@ pymoo's NSGA-III, in about a sixth of the time. The exact maximum is 0.807.
   order crossover and swap mutation so solutions stay valid permutations.
 - **Checkpoint & resume** — `ga.save_state()` returns JSON, `ga.load_state(s)` restores it, so
   long runs survive a restart.
-- **Front-quality metrics** — `hypervolume_2d`, `igd`, `spacing`, and
-  `run_until_hv_converged(...)` to stop when the front stops improving instead of at a fixed
-  budget.
+- **Front-quality metrics** — `hypervolume` (any number of objectives), `igd`, `igd_plus`,
+  `spacing`, and `run_until_hv_converged(...)` to stop when the front stops improving instead of at
+  a fixed budget.
 - **Island model** — `run_island_model(...)` runs independent populations in parallel and merges
   their fronts (native Rust objectives only; the GIL would serialize Python callables).
 - **Reproducible runs** — `seed=42` fixes the initial population, crossover, mutation, and
@@ -89,8 +99,10 @@ pymoo's NSGA-III, in about a sixth of the time. The exact maximum is 0.807.
   without one. `data=` binds an array to the shader;
   `partial_blocks=`, `partials_per_solution=` and `finish=` switch on map-reduce mode, which
   reads a large dataset once per generation instead of once per solution (see below)
-- **Clear errors** — invalid bounds or configuration raise `ValueError`, not a Rust panic.
-- Built-in DTLZ1–7 benchmark problems
+- **Clear errors** — invalid bounds or configuration raise `ValueError`, and an exception in your
+  objective reaches you unchanged.
+- **Standard test problems** — `create_benchmark_problem("dtlz2", ...)` runs DTLZ1–7 and ZDT1–4 and
+  6 in Rust, with the published definitions
 - **Live dashboard** (optional add-on) — `callback=pg.Dashboard(ga)` shows the evolving front,
   variables, and convergence in the browser
 
@@ -108,6 +120,21 @@ ga.run(6000)
 
 best = min(ga.get_archive(), key=lambda s: s.objectives[0])
 print(best.objectives[0], [int(v) for v in best.variables])
+```
+
+### Constraints and ask/tell example
+
+```python
+import numpy as np, puggles as pg
+
+# Minimize x² + y² and (x - 2)² + y² subject to x + y >= 1. No objective: we evaluate ourselves.
+problem = pg.Problem(2, 2, [pg.Real(-3.0, 3.0)] * 2, number_of_constraints=1)
+ga = pg.NSGAII(problem, population_size=100, seed=1)
+while ga.nfe < 10_000:
+    x, y = ga.ask().T                                    # (P, 2) array of solutions
+    ga.tell(np.column_stack([x**2 + y**2, (x - 2)**2 + y**2, 1 - x - y]))   # objectives, constraint
+
+front = ga.get_archive()                                 # each has .objectives, .returned_constraints
 ```
 
 ## Reproducibility
@@ -158,15 +185,23 @@ callable still works as `callback=`.
 
 ## Objectives that scan a large dataset
 
-A Python objective that loops over millions of rows pays for it once per solution. Pick the
-cheapest path that fits:
+A Python objective that loops over millions of rows pays for it once per solution. These paths
+don't; the first one that fits your objective is the fastest:
 
 ```python
 import numpy as np, puggles as pg
 
 returns = np.random.default_rng(0).normal(size=(1_000_000, 8))   # rows x assets
 
-# 1. Vectorized per generation: one (P, n) array in, one (P, objectives) array out.
+# 1. Sums of r = weights . row: "r", "r^2", "|r|", "min(r,0)^2". The table is read once per
+#    generation in native code, on all cores or the GPU; `finish` runs once per generation.
+def finish(s, n):                                # s: one row per sum, one column per solution
+    mean = s[0] / n
+    return [-mean, s[1] / n - mean**2]           # one array per objective
+
+scan = pg.ScanProblem(returns, ["r", "r^2"], finish, number_of_objectives=2)
+
+# 2. Vectorized per generation: one (P, n) array in, one (P, objectives) array out.
 def batch(pop):                                  # pop: (P, 8) float64
     w = pop / pop.sum(axis=1, keepdims=True)
     r = returns @ w.T                            # (rows, P)
@@ -175,7 +210,7 @@ def batch(pop):                                  # pop: (P, 8) float64
 problem = pg.Problem(8, 2, [pg.Real(0.0, 1.0)] * 8, batch_objective_function=batch,
                      batch_numpy=True, direction=[-1, -1])
 
-# 2. Compiled, GIL-free, multithreaded: Numba machine code called from every Rust thread.
+# 3. Compiled, GIL-free, multithreaded: Numba machine code called from every Rust thread.
 def sphere(x):                                   # Numba-compilable code only, no Python objects
     s = 0.0
     for v in x:
@@ -185,10 +220,11 @@ def sphere(x):                                   # Numba-compilable code only, n
 fast = pg.Problem(4, 2, [pg.Real(0.0, 1.0)] * 4, objective_cfunc=pg.jit(sphere), direction=[-1, -1])
 ```
 
-On a 1 GB dataset the numpy batch path is about as fast as pymoo (numpy dominates); the
-native Rust paths — a built-in objective, or a row-scan or GPU map-reduce evaluator in Rust —
-are 10–25× faster. See `sandbox/benchmarks_datasets.md` and the Rust
-[GUIDE](https://github.com/Entropy314/puggles/blob/master/GUIDE.md).
+A 1 GB portfolio problem with 2,000 evaluations takes `ScanProblem` 4.4 s on the CPU and 1.4 s on
+the GPU of an Apple M3; pymoo with a hand-written Numba kernel takes 6.9 s. By default
+(`device="auto"`) it starts on the CPU and moves to the GPU when the run is long enough to gain from
+it. The GPU computes in float32 and the moment of the move depends on timing, so choose `"cpu"` or
+`"gpu"` for repeatable runs.
 
 ## Tuning operators
 
@@ -208,8 +244,7 @@ search, not evolution.
 ## Status
 
 The NSGA-II and NSGA-III cores across all three encodings are well tested and benchmarked. The GPU evaluator is
-experimental and untested in CI. One Python-callable problem may be optimized at a time per
-process — concurrent GAs over different Python objectives in threads are not supported.
+experimental and untested in CI.
 
 ## Links
 

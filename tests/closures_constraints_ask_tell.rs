@@ -1,6 +1,8 @@
 //! 0.5.0: closure objectives, constraint values returned with the objectives, and ask/tell. Each
 //! is compared with a path that already existed.
 
+#![allow(clippy::ptr_arg)] // objectives take `&Vec<f64>`, as in the library
+
 use puggles::checkpoint::GaState;
 use puggles::core::{EvalFn, Problem, Solution};
 use puggles::gatypes::{Real, SolutionDataTypes};

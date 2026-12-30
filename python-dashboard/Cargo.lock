@@ -106,7 +106,7 @@ dependencies = [
 
 [[package]]
 name = "puggles"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rand",
  "rayon",
@@ -117,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "puggles-dashboard-python"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "puggles",
  "pyo3",

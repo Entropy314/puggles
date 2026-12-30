@@ -4,6 +4,78 @@ One version number covers the Rust crate (`puggles` on crates.io) and the Python
 (`puggles` and, from 0.3.0, `puggles-dashboard` on PyPI). `scripts/check_versions.py` keeps
 them in step.
 
+## 0.5.0 — unreleased
+
+Objectives can be closures, constraints can be returned with the objectives, you can evaluate
+solutions yourself, and `ScanProblem` optimizes over large tables without writing a kernel. This
+release changes some signatures; see "Breaking changes" below.
+
+**Bug fixed from earlier versions:** the built-in `dtlz1`–`dtlz7` were not the published DTLZ
+functions, so results from them can't be compared with other libraries. They are now. Seeded runs
+on your own objectives give exactly the same results as in 0.4.0, except with `RowScanEvaluator`
+(see "Fixed").
+
+### Added
+
+- **Closures as objectives (Rust).** `Problem::new` takes any `Fn` that owns its data, so an
+  objective no longer needs a global to reach a dataset. The same goes for batch objectives and
+  variable constraints.
+- **Constraints returned with the objectives.** `Problem::with_constraints(k)`, or
+  `number_of_constraints=k` in Python: the objective returns `k` more values, each feasible when
+  `<= 0`. Works for per-solution, batch, NumPy, Numba and GPU objectives and is saved in
+  checkpoints. `Solution.returned_constraints` holds the values.
+- **Ask and tell**, on both optimizers in Rust and Python: `ask()` returns the solutions to
+  evaluate, `tell()` takes the results. The loop gives the same front as `run()` with the same seed.
+  A Python `Problem` can leave out its objective.
+- **`ScanProblem` (Python) and `scan::Scan` (Rust)** for objectives built from sums of
+  `r = weights · row` over a large table: `r`, `r²`, `|r|` and `min(r, 0)²`. The table is read once
+  per generation, on all CPU cores with SIMD or on the GPU, and is not copied. CPU results don't
+  depend on the thread count or the SIMD width. On a 1 GB table (Apple M3, 2,000 evaluations) it
+  takes 4.4 s on the CPU and 1.4 s on the GPU, against 6.9 s for pymoo with a Numba kernel.
+- **ZDT1–4 and 6** as built-in problems, and `"dtlz4"` in `create_benchmark_problem`.
+- **`hypervolume`** for any number of objectives and **`igd_plus`**. `archive_hypervolume` and
+  `run_until_hv_converged` are no longer limited to 2 objectives.
+- `NSGAIII` in Python takes `crossover_config` and `mutation_config`; in Rust its
+  `crossover_manager` and `mutation_manager` are public.
+
+### Fixed
+
+- **Python:** different problems can be optimized in different threads at the same time. They used
+  to share one global objective.
+- **Python:** an exception in an objective reaches you as itself. It used to become a
+  `PanicException`.
+- **Python:** `run_until_hv_converged` ignored `crossover_config` and `mutation_config`, and did not
+  support batch objectives.
+- `RowScanEvaluator` added its row blocks in an order that depended on thread scheduling, so two
+  runs with the same seed could differ. The order is now fixed.
+- A dataset larger than the GPU's buffer limit is an error that says so, not a panic.
+- An objective that returns the wrong number of values is reported at the first evaluation.
+
+### Breaking changes
+
+Rust:
+
+- `EvalFn::Single` and `EvalFn::Batch` hold an `Arc` of a closure. Write `EvalFn::single(f)` and
+  `EvalFn::batch(f)`. Code that uses `Problem::new` doesn't change.
+- `Problem` has a new field `number_of_constraints` (0 for none) and `Solution` a new field
+  `returned_constraints`. This only matters if you build them as struct literals.
+- `Problem.variable_constraints` holds `VariableConstraint` values. `with_variable_constraints`
+  takes the same functions as before.
+- `dtlz1`–`dtlz7` take the number of objectives: `|x| dtlz2(x, 3)`.
+- Rust 1.89 or later is required, for the AVX-512 code.
+
+Python:
+
+- `dtlz1(x)`–`dtlz7(x)` take `number_of_objectives=3`; `alpha` of `dtlz4` moved to third place.
+- An unknown `execution_mode` raises `ValueError`. It used to mean "sequential".
+- A `Problem` without any objective is allowed, so forgetting one fails in `run()` and not in the
+  constructor.
+
+### Performance
+
+- ZDT1 takes the same time as in 0.4.0. DTLZ2 with 3 objectives is about 2% slower (47.6 ms against
+  46.4 ms), the cost of keeping returned constraints with each solution.
+
 ## 0.4.0 — unreleased
 
 The large-data and GPU paths below were described in the repository as part of 0.3.0, but that

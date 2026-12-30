@@ -25,6 +25,7 @@ puggles is a Rust implementation of NSGA-II (Non-dominated Sorting Genetic Algor
    - [Island model](#11-island-model)
    - [Checkpoint & resume](#12-checkpoint--resume)
    - [Reproducibility & metrics](#13-reproducibility--metrics)
+   - [Ask and tell](#14-ask-and-tell)
 5. [Execution Modes](#execution-modes)
 6. [GPU Acceleration](#gpu-acceleration) (including [large datasets: map-reduce evaluation](#large-datasets-map-reduce-evaluation))
 7. [Visualization & Dashboard](#visualization--dashboard)
@@ -38,7 +39,7 @@ puggles is a Rust implementation of NSGA-II (Non-dominated Sorting Genetic Algor
 
 ```toml
 [dependencies]
-puggles = "0.4"
+puggles = "0.5"
 ```
 
 Everything beyond the optimizers is behind optional features, off by default:
@@ -49,12 +50,12 @@ Everything beyond the optimizers is behind optional features, off by default:
 | `gpu` | [`puggles::gpu_evaluator`](#gpu-acceleration): objectives in a WGSL compute shader | `wgpu`, `pollster` |
 
 ```toml
-puggles = { version = "0.4", features = ["plot", "gpu"] }
+puggles = { version = "0.5", features = ["plot", "gpu"] }
 ```
 
 (`recorder-abi` is internal: the native interface between the Python wheel and its dashboard add-on.)
 
-Requires a recent stable Rust toolchain (the `gpu` feature needs a wgpu-compatible driver at runtime).
+Requires Rust 1.89 or later (the `gpu` feature needs a wgpu-compatible driver at runtime).
 
 ---
 
@@ -70,8 +71,8 @@ Requires a recent stable Rust toolchain (the `gpu` feature needs a wgpu-compatib
 **Directions:** `-1` = minimize, `1` = maximize, one per objective. `Problem::new` defaults `None` to minimize all.
 
 **Variable types** (`puggles::gatypes`):
-- `Real::new(lower, upper)` — continuous float in `[lower, upper)`
-- `Integer::new(lower, upper)` — integer in `[lower, upper)`
+- `Real::new(lower, upper)` — continuous float in `[lower, upper]`
+- `Integer::new(lower, upper)` — integer in `[lower, upper]`
 - `BitBinary::new()` — 0 or 1
 
 Bounds are `Option`: `None` means unbounded (`f64::MIN`/`MAX` or `i64::MIN`/`MAX`). Each is wrapped in a `SolutionDataTypes` variant.
@@ -115,7 +116,7 @@ fn main() {
 }
 ```
 
-An objective function has the signature `fn(&Vec<f64>) -> Vec<f64>`: it receives the decision variables and returns one value per objective.
+An objective is any `Fn(&Vec<f64>) -> Vec<f64> + Send + Sync + 'static`: a function, or a closure that owns the data it needs. It receives the decision variables and returns one value per objective, then one per [returned constraint](#3-constraints).
 
 ---
 
@@ -163,7 +164,19 @@ for s in &front {
 
 ### 3. Constraints
 
-Constraints are bounds on the objective values after evaluation: `objective[i] <op> bound`, one per objective (`None` = unconstrained). Operators: `<`, `>`, `<=`, `>=`, `==`, `!=`.
+There are three ways to state a constraint. They can be combined, and all of them count toward feasibility.
+
+**Returned with the objectives.** Return each `g(x) <= 0` after the objectives and give the count to `with_constraints`. Prefer this one: the objective and its constraints share their work, and it's the only one that also works from a batch, a device evaluator or `tell`.
+
+```rust
+// Minimize x² + y² subject to x + y >= 1.
+let objective = |x: &Vec<f64>| vec![x[0] * x[0] + x[1] * x[1], 1.0 - x[0] - x[1]];
+let problem = Problem::new(2, 1, None, None, None, types, objective).with_constraints(1);
+```
+
+**Functions of the variables.** `with_variable_constraints(vec![|x: &Vec<f64>| 1.0 - x[0] - x[1]])` takes them separately, also as `g(x) <= 0`.
+
+**Bounds on the objective values** after evaluation: `objective[i] <op> bound`, one per objective (`None` = unconstrained). Operators: `<`, `>`, `<=`, `>=`, `==`, `!=`.
 
 ```rust
 let problem = Arc::new(Problem::new(
@@ -187,7 +200,7 @@ for s in ga.get_archive().iter().filter(|s| s.feasible) {
 }
 ```
 
-Constraint-based dominance: a feasible solution dominates any infeasible one; among infeasible solutions, fewer violations wins. `sol.constraint_violation` counts violated constraints; `sol.constraint_values` holds `1.0` (satisfied) / `0.0` (violated) per constraint.
+Constraint-based dominance: a feasible solution dominates any infeasible one; among infeasible solutions, fewer violations wins. `sol.constraint_violation` counts violated constraints; `sol.constraint_values` holds `1.0` (satisfied) / `0.0` (violated) per bound on an objective, and `sol.returned_constraints` the values the objective returned. A NaN constraint counts as violated.
 
 ### 4. Mixed Variable Types
 
@@ -223,10 +236,10 @@ Default operators by type (every mutation at the per-gene rate `1/n`):
 
 ### 5. Batch Evaluation
 
-When the objective is expensive, evaluate the whole unevaluated set in one call. Use the `Problem` struct literal with `EvalFn::Batch` (the positional `Problem::new` only builds `EvalFn::Single`):
+When the objective is expensive, evaluate the whole unevaluated set in one call. Set the problem's `eval_fn` to `EvalFn::batch` (`Problem::new` builds a per-solution objective):
 
 ```rust
-use puggles::core::{Encoding, EvalFn, Problem};
+use puggles::core::{EvalFn, Problem};
 
 fn batch_sphere(inputs: &Vec<Vec<f64>>) -> Vec<Vec<f64>> {
     inputs.iter()
@@ -234,24 +247,17 @@ fn batch_sphere(inputs: &Vec<Vec<f64>>) -> Vec<Vec<f64>> {
         .collect()
 }
 
-let problem = Arc::new(Problem {
-    solution_length: 5,
-    number_of_objectives: 1,
-    objective_constraint: None,
-    objective_constraint_operands: None,
-    direction: Some(vec![-1]),
-    solution_data_types: vec![SolutionDataTypes::Real(Real::new(Some(-5.0), Some(5.0))); 5],
-    eval_fn: EvalFn::Batch(batch_sphere),
-    variable_constraints: None,
-    encoding: Encoding::PerGene,
-});
+let types = vec![SolutionDataTypes::Real(Real::new(Some(-5.0), Some(5.0))); 5];
+let mut problem = Problem::new(5, 1, None, None, None, types, |_| unreachable!("replaced below"));
+problem.eval_fn = EvalFn::batch(batch_sphere); // a function or a closure
+let problem = Arc::new(problem);
 ```
 
 The batch closure is called once per generation with all unevaluated solutions and runs on the calling thread — parallelize inside it if you want (e.g. Rayon). A batch problem bypasses the per-solution `ExecutionMode` parallelism (`effective_mode()` reports `Sequential`).
 
 ### 6. Built-in Benchmark Objectives
 
-[`benchmark_objective_functions`](src/benchmark_objective_functions.rs) provides ready objectives with the `fn(&Vec<f64>) -> Vec<f64>` signature: `parabloid_5`, `parabloid_5_loc`, `parabloid_hyper_5`, `simple_objective`, `xyz_objective`, and `dtlz1`–`dtlz7`.
+[`benchmark_objective_functions`](src/benchmark_objective_functions.rs) has the standard test problems, with the published definitions (they match pymoo's): `zdt1`–`zdt4`, `zdt6`, and `dtlz1`–`dtlz7` for any number of objectives. `parabloid_5`, `parabloid_5_loc`, `parabloid_hyper_5`, `simple_objective` and `xyz_objective` are small functions for smoke tests.
 
 ```rust
 use puggles::benchmark_objective_functions::dtlz2;
@@ -259,15 +265,13 @@ use puggles::benchmark_objective_functions::dtlz2;
 let problem = Arc::new(Problem::new(
     12, 3, None, None, Some(vec![-1; 3]),
     vec![SolutionDataTypes::Real(Real::new(Some(0.0), Some(1.0))); 12],
-    dtlz2,
+    |x| dtlz2(x, 3),
 ));
 let mut ga = NSGAII::new(Arc::clone(&problem), 200, ExecutionMode::MultiThreaded);
 ga.run(50_000);
 ```
 
-> **Not the textbook DTLZ.** These functions return `n - 1` objectives for `n` variables and hard-code `k = n - 5` distance variables, so they need `n >= 6` (the example above uses 12) and their fronts differ from published DTLZ results. Use them for smoke tests; for comparisons with the literature, write the standard definition yourself.
-
-> `dtlz4` takes an extra `alpha` parameter, so it isn't a bare `fn(&Vec<f64>) -> Vec<f64>`. Wrap it: `|x| dtlz4(x, 100.0)` — note a non-capturing closure coerces to a function pointer.
+All variables are in `[0, 1]`, except that ZDT4 uses `[-5, 5]` for all but the first. `dtlz4` takes `alpha` as a third argument (100 in the paper).
 
 ### 7. Custom Operators
 
@@ -371,7 +375,7 @@ ga.run(40_000);
 println!("{} solutions on the front", ga.get_archive().len());
 ```
 
-The API mirrors `NSGAII`: `run`, `run_with`, `get_archive`, `get_nfe`, `with_seed`, `execution_info`, `effective_mode`, `last_generation_times`, and (feature `gpu`) `with_gpu_evaluator` / `gpu_evaluations`. Batch objectives work too. Operators are the crate defaults (SBX + polynomial mutation).
+The API mirrors `NSGAII`: `run`, `run_with`, `get_archive`, `get_nfe`, `with_seed`, `execution_info`, `effective_mode`, `last_generation_times`, and (feature `gpu`) `with_gpu_evaluator` / `gpu_evaluations`. Batch objectives work too. Its `crossover_manager` and `mutation_manager` fields take [custom operators](#7-custom-operators) the same way.
 
 **Steering.** Between generations, `focus_on(&aspiration, spread)` shrinks the reference grid around target objective values (one per objective, `f64::NAN` = no preference) so the search concentrates there; `spread` in (0, 1] sets how tightly (1 = the whole front). `clear_focus()` returns to the uniform grid:
 
@@ -459,7 +463,7 @@ pooling on its own if you run the GAs yourself.
 ### 12. Checkpoint & Resume
 
 `GaState` holds only evolved data — decision variables and evaluation results — because a
-`Problem` carries a function pointer that cannot be serialized. Rebuild the same `Problem` on
+`Problem` carries code that cannot be serialized. Rebuild the same `Problem` on
 resume and the state rehydrates against it.
 
 ```rust
@@ -492,10 +496,31 @@ ga2.run(200_000)
 | Function | Measures |
 |---|---|
 | `igd(front, reference_set)` | Inverted generational distance to a known front; lower is better |
-| `hypervolume_2d(front, [r1, r2])` | Area dominated by a 2-objective front up to a reference point; higher is better |
+| `igd_plus(front, reference_set)` | Like `igd`, but never prefers a dominated front; use it when the reference set is only an approximation |
+| `hypervolume(front, &reference)` | Volume the front dominates up to a reference point; higher is better. Exact for any number of objectives, but the cost grows quickly: 100 points take 0.2 ms with 3 objectives, 2 ms with 5 and 60 ms with 7 |
+| `hypervolume_2d(front, [r1, r2])` | The same for exactly 2 objectives |
 | `spacing(front)` | How evenly the front is spread; lower is more even |
 
 `NSGAII::archive_hypervolume(reference)` reports the current archive's hypervolume, and `run_until_hv_converged(max_nfe, patience, epsilon, reference)` stops once it plateaus — diversity-aware, unlike `run_until_converged`'s per-objective bests.
+
+---
+
+### 14. Ask and Tell
+
+When something else evaluates the solutions (a cluster, a lab, another program), `ask` returns the next ones and `tell` takes the results back, one row per solution with the objectives and then any returned constraints. `run` is built from the same two steps, so this loop gives the same front as `run(10_000)` with the same seed:
+
+```rust
+let mut ga = NSGAII::new(Arc::new(problem), 100, ExecutionMode::Sequential).with_seed(1);
+while ga.get_nfe() < 10_000 {
+    let solutions = ga.ask(10_000 - ga.get_nfe()); // at most one generation
+    let outputs: Vec<Vec<f64>> = evaluate_elsewhere(&solutions);
+    ga.tell(outputs)?; // completes the generation
+}
+```
+
+- `ask` returns the same solutions until you `tell` their results.
+- A wrong number of rows or values is a `ConfigError`, and nothing is stored, so you can call `tell` again.
+- The problem still needs an objective argument; `|_| unreachable!()` will do. In Python, leave it out.
 
 ---
 
@@ -540,13 +565,35 @@ ga.run(50_000);
 
 - `new_blocking` panics if no GPU adapter is available or the shader is invalid; `try_new_blocking(shader, solution_length, num_objectives, &data)` returns a `ConfigError` instead. Both print the selected adapter to stderr (`puggles: GPU = <name> (<type>, <backend>)`) — a reliable confirmation a real device is in use.
 - GPU applies only to `EvalFn::Single` problems; batch problems always run their closure on the CPU.
+- With `with_constraints(k)` on the problem, the shader writes the `k` constraint values after the objectives; pass `number_of_objectives + k` as `num_objectives`.
 - Objective values are computed in `f32` on the GPU and returned as `f64`.
 - `new_blocking_with_data(shader, solution_length, num_objectives, &[f32])` also binds a read-only array at `@group(0) @binding(3)` (a covariance matrix, a lookup table, a dataset).
 - A CPU software renderer is detected: `is_software_renderer()` is true and the adapter line says so, so a slow "GPU" run is not mistaken for a real one.
 
 ### Large datasets: map-reduce evaluation
 
-If the objective scans a dataset, per-solution evaluation reads the data once per solution. A map-reduce evaluator reads it once per generation for the whole population. Two implementations share the `BatchEvaluator` trait (`evaluate_batch`, `device_description`, `evaluated_count`) and attach through `NSGAII::with_batch_evaluator` / `NSGAIII::with_batch_evaluator` (it takes precedence over `with_gpu_evaluator`; run in `ExecutionMode::GPU` or `Auto`).
+If the objective scans a dataset, per-solution evaluation reads the data once per solution. The evaluators below read it once per generation for the whole population.
+
+**Sums of `weights · row` — `Scan`** ([src/scan.rs](src/scan.rs), compiled doc example included). Each candidate is one weight per column, and each row gives it a value `r = weights · row`. You pick the sums over all rows and turn them into objectives; there is no kernel to write.
+
+```rust
+use puggles::scan::{RowSum, Scan, ScanDevice};
+
+let sums = vec![RowSum::Sum, RowSum::SumOfSquares]; // also SumOfAbsolutes, SumOfNegativeSquares
+let scan = Scan::try_new(returns, assets, sums, /* weights sum to 1 */ true, ScanDevice::Auto)?;
+problem.eval_fn = Arc::new(scan).objective(|s, n| {
+    let n = n as f64;
+    let mean: Vec<f64> = s[0].iter().map(|r| r / n).collect(); // s[sum][solution]
+    let variance = s[1].iter().zip(&mean).map(|(r2, m)| r2 / n - m * m).collect();
+    vec![variance, mean] // one list per objective, then one per returned constraint
+});
+```
+
+- `ScanDevice::Cpu` uses every core with SIMD (AVX2 or AVX-512 when the CPU has it) in f64. The result doesn't depend on the thread count or the machine's SIMD.
+- `ScanDevice::Gpu` (feature `gpu`) computes in f32. It returns an error if there's no GPU or the table exceeds the GPU's buffer limit.
+- `ScanDevice::Auto` starts on the CPU, tries the GPU once the scans have cost as much as starting it, and keeps the faster one. The moment depends on timing, so pick a device for repeatable runs.
+
+**Any other per-row work** needs a kernel. Two implementations share the `BatchEvaluator` trait (`evaluate_batch`, `device_description`, `evaluated_count`) and attach through `NSGAII::with_batch_evaluator` / `NSGAIII::with_batch_evaluator` (it takes precedence over `with_gpu_evaluator`; run in `ExecutionMode::GPU` or `Auto`).
 
 **CPU — `RowScanEvaluator`** ([src/row_scan.rs](src/row_scan.rs), compiled doc example included):
 
@@ -556,7 +603,7 @@ If the objective scans a dataset, per-solution evaluation reads the data once pe
 | `kernel(&prepared, &row, &mut acc)` | rows × population times; generic, so it inlines | add one row's contribution to the solution's `k` sums |
 | `finish(&[f64]) -> Vec<f64>` | once per solution | turn the `k` summed values into objectives |
 
-Rayon threads take blocks of 4,096 rows and keep private accumulators that are summed at the end. Data is a row-major `Arc<[f64]>` of `rows × cols`.
+Rayon threads take fixed blocks of at least 4,096 rows, and the block sums are added in a fixed order, so a result doesn't depend on the thread count. Data is a row-major `Arc<[f64]>` of `rows × cols`.
 
 **GPU — partials mode:**
 
@@ -731,7 +778,7 @@ let cd: Vec<f64> = crowding_distance(&population, &fronts[0]);
 ### `Problem`
 
 Construct with `Problem::new(...)` (panics on invalid config), `Problem::try_new(...)`
-(returns `Result<Problem, ConfigError>`), or a struct literal (needed for `EvalFn::Batch`).
+(returns `Result<Problem, ConfigError>`), or a struct literal.
 
 | Field / param | Type | Description |
 |---|---|---|
@@ -741,8 +788,9 @@ Construct with `Problem::new(...)` (panics on invalid config), `Problem::try_new
 | `objective_constraint_operands` | `Option<Vec<Option<String>>>` | Operator per objective: `<`, `>`, `<=`, `>=`, `==`, `!=` |
 | `direction` | `Option<Vec<i8>>` | `-1` = minimize, `1` = maximize (default: all `-1`) |
 | `solution_data_types` | `Vec<SolutionDataTypes>` | One `Real`/`Integer`/`BitBinary` per variable |
-| `eval_fn` | `EvalFn` | `Single(fn(&Vec<f64>) -> Vec<f64>)` or `Batch(fn(&Vec<Vec<f64>>) -> Vec<Vec<f64>>)` |
-| `variable_constraints` | `Option<Vec<fn(&Vec<f64>) -> f64>>` | Decision-variable constraints `g(x) <= 0` |
+| `eval_fn` | `EvalFn` | `EvalFn::single(f)` for `Fn(&Vec<f64>) -> Vec<f64>`, or `EvalFn::batch(f)` for `Fn(&Vec<Vec<f64>>) -> Vec<Vec<f64>>`; closures may capture data |
+| `number_of_constraints` | `usize` | Constraint values `g(x) <= 0` returned after the objectives; set it with `with_constraints(k)` |
+| `variable_constraints` | `Option<Vec<VariableConstraint>>` | Separate constraints `g(x) <= 0`; set them with `with_variable_constraints` |
 | `encoding` | `Encoding` | `PerGene` (default) or `Permutation` |
 
 ### `Solution`
@@ -751,7 +799,8 @@ Construct with `Problem::new(...)` (panics on invalid config), `Problem::try_new
 |---|---|---|
 | `solution` | `Vec<f64>` | Decision variable values |
 | `objective_fitness_values` | `ObjVec` | Objective values (a `SmallVec<[f64; 4]>`: indexes and iterates like a `Vec`; `.to_vec()` for one) |
-| `constraint_values` | `ObjVec` | `1.0` = satisfied, `0.0` = violated, per constraint |
+| `constraint_values` | `ObjVec` | `1.0` = satisfied, `0.0` = violated, per bound on an objective |
+| `returned_constraints` | `Vec<f64>` | The constraint values the objective returned, feasible when `<= 0` |
 | `feasible` | `bool` | `true` if all constraints satisfied |
 | `constraint_violation` | `usize` | Count of violated constraints |
 | `constraint_violation_magnitude` | `f64` | Total violation distance; breaks ties between equally-infeasible solutions |
@@ -773,8 +822,9 @@ Construct with `Problem::new(...)` (panics on invalid config), `Problem::try_new
 | `run_with(max_nfe, \|ga\| -> bool)` | `()` | `run`, calling the closure after each generation; `false` stops |
 | `run_timed(max_nfe, Duration)` | `()` | Stop at the NFE budget or time limit, whichever first |
 | `run_until_converged(max_nfe, patience, epsilon)` | `usize` | Stop once the per-objective bests plateau; returns generations run |
-| `run_until_hv_converged(max_nfe, patience, epsilon, ref)` | `usize` | Stop on a hypervolume plateau (2 objectives) |
-| `archive_hypervolume([f64; 2])` | `f64` | Hypervolume of the current archive |
+| `run_until_hv_converged(max_nfe, patience, epsilon, ref)` | `usize` | Stop on a hypervolume plateau |
+| `archive_hypervolume(ref)` | `f64` | Hypervolume of the current archive; `ref` has one value per objective |
+| `ask(max_solutions)` / `tell(outputs)` | `Vec<Vec<f64>>` / `Result<(), ConfigError>` | Evaluate solutions yourself ([§14](#14-ask-and-tell)) |
 | `update_archive()` | `()` | Fold the current non-dominated feasible set into the archive |
 | `get_archive()` | `&[Solution]` | Pareto archive |
 | `take_archive()` | `Vec<Solution>` | Move the archive out (leaves it empty) |
@@ -791,7 +841,7 @@ Public fields worth knowing: `population: Vec<Solution>`, `archive: Vec<Solution
 
 ### `NSGAIII`
 
-`NSGAIII::new(problem: Arc<Problem>, population_size: usize /* 0 = derived */, divisions: usize, execution_mode: ExecutionMode)`. Methods: `with_seed`, `run`, `run_with`, `get_archive`, `take_archive`, `get_nfe`, `reference_points`, `focus_on`, `clear_focus`, `execution_info`, `effective_mode`, `gpu_evaluations`, `with_gpu_evaluator` (feature `gpu`), `last_generation_times` — see [§9](#9-many-objectives-with-nsga-iii).
+`NSGAIII::new(problem: Arc<Problem>, population_size: usize /* 0 = derived */, divisions: usize, execution_mode: ExecutionMode)`. Methods: `with_seed`, `run`, `run_with`, `ask`, `tell`, `get_archive`, `take_archive`, `get_nfe`, `reference_points`, `focus_on`, `clear_focus`, `execution_info`, `effective_mode`, `gpu_evaluations`, `with_gpu_evaluator` (feature `gpu`), `last_generation_times`; public fields `crossover_manager` and `mutation_manager` — see [§9](#9-many-objectives-with-nsga-iii).
 
 ---
 

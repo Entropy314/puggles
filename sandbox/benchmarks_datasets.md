@@ -318,6 +318,16 @@ The whole suite was rerun on identical datasets (checksums match) on three machi
 | genetic_algorithm | 55.2 s | 186.9 s | 224.1 s |
 | puggles (py) | 113.3 s | 57.0 s | 70.9 s |
 
+### `ScanProblem` in 0.5.0 (Apple M3, 1 GB, multi-objective)
+
+Added after the tables above, so it is not in them. Real returns, 2,000 evaluations, seeds 1–5, the three libraries interleaved, one at a time. Median and range of the opt time:
+
+| path | median | range |
+| --- | --- | --- |
+| puggles (py, ScanProblem GPU) | 1.4 s | 1.3–1.6 s |
+| puggles (py, ScanProblem CPU) | 4.4 s | 4.3–4.5 s |
+| pymoo (numba) | 6.9 s | 6.9–7.3 s |
+
 ### Rust-CUDA on the NVIDIA L4 against the other paths on that machine
 
 Opt time, multi-objective, ↓ lower is better. The ratio column is pymoo's time on the same machine divided by the CUDA time.

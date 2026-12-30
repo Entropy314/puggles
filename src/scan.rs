@@ -296,8 +296,7 @@ fn scan_rows_generic(rows: &[f64], cols: usize, panels: &[Lanes], sums: &[RowSum
                 *out = r;
             }
             let tile = &tile[..rows.len() / cols];
-            for (sum, acc) in sums.iter().zip(acc.chunks_exact_mut(LANES)) {
-                let acc: &mut Lanes = acc.try_into().expect("LANES long");
+            for (sum, acc) in sums.iter().zip(acc.as_chunks_mut::<LANES>().0) {
                 match sum {
                     RowSum::Sum => add_up(tile, acc, |r| r),
                     RowSum::SumOfSquares => add_up(tile, acc, |r| r * r),

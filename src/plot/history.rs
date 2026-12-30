@@ -415,7 +415,7 @@ impl RunHistory {
         self.last_nfe = Some(frame.nfe);
         frame.gen = self.gen;
         frame.t = (now - t0).as_secs_f64();
-        if self.gen % self.stride == 0 {
+        if self.gen.is_multiple_of(self.stride) {
             self.frames.push(frame);
             self.pending = None;
             if self.frames.len() >= self.max_frames {
