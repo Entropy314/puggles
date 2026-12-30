@@ -4,7 +4,45 @@ One version number covers the Rust crate (`puggles` on crates.io) and the Python
 (`puggles` and, from 0.3.0, `puggles-dashboard` on PyPI). `scripts/check_versions.py` keeps
 them in step.
 
-## 0.3.0 — unreleased
+## 0.3.1 — unreleased
+
+Correctness fixes. **If you optimize real or integer variables with the default operators,
+upgrade:** every earlier release (0.1.0 to 0.3.0) searched with a bias toward the lower bound.
+
+### Fixed
+
+- **Polynomial mutation could only decrease a gene.** It is the default for `Real` and `Integer`
+  variables. The upper half of its distribution had the wrong sign, so it stepped down as well.
+  Crossover hid part of the effect. On a 10-variable sphere (5,000 evaluations, median of 31
+  seeds), the error with the optimum at the upper bound goes from 1.1e-1 to 2.1e-11, and with the
+  optimum at 0.2 from 2.0e-3 to 4.2e-6.
+- **SBX crossover** used the room below the parents to limit both children. The upper child could
+  overshoot and was clamped, piling values up on the upper bound. Each child now uses its own side.
+- **`pcx` and `undx` crossover** pulled children toward the sum of the parents instead of their
+  mean. They are not used by default.
+- **NaN objectives** tied with every value, so an invalid solution could dominate valid ones and
+  take over the archive. A solution with a NaN objective now loses to every solution without one.
+- **NaN decision-variable constraints** counted as satisfied. They now count as violated.
+
+### Changed results
+
+- Seeded runs give different results from 0.3.0.
+- Results that looked good because the optimum was at the lower bound get slightly worse. ZDT1 is
+  one: IGD goes from 0.0044 to 0.0050 in our benchmark. The same problem mirrored improves from a
+  hypervolume of 0.782 to 0.869 (exact maximum: 0.877).
+- With the same operator settings, NSGA-II now matches pymoo on the sphere, ZDT1 and
+  3-objective DTLZ2.
+- The README said NSGA-III was the best of any library measured. That compared it only with other
+  libraries' NSGA-II. pymoo's NSGA-III does better on 3-objective DTLZ2 (hypervolume 0.744 against
+  0.729), and the docs now say so.
+- Speed is unchanged on ZDT1 and about 5% slower on DTLZ2.
+
+### Tests
+
+- Operators are checked for mirror symmetry, dominance for being a strict partial order, and every
+  sort in the unit tests against the definition of a non-dominated front.
+
+## 0.3.0 — 2026-10-30
 
 ### Visualization (optional everywhere)
 

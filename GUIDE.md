@@ -688,7 +688,7 @@ let fronts: Vec<Vec<usize>> = fast_non_dominated_sort(&population, &ParetoDomina
 let cd: Vec<f64> = crowding_distance(&population, &fronts[0]);
 ```
 
-`compare_solutions` returns `-1` if the first solution dominates, `1` if the second does, `0` if non-dominated. Constraint violations are compared first (feasible beats infeasible; fewer violations beats more). `NSGAII` uses `ParetoDominance` for environmental selection and a `CrowdingTournamentSelector` (rank, then crowding distance) for parent selection.
+`compare_solutions` returns `-1` if the first solution dominates, `1` if the second does, `0` if non-dominated. A solution with a NaN objective loses to every solution without one. Constraint violations are compared first (feasible beats infeasible; fewer violations beats more). `NSGAII` uses `ParetoDominance` for environmental selection and a `CrowdingTournamentSelector` (rank, then crowding distance) for parent selection.
 
 ---
 
