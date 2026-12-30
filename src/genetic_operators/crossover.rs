@@ -24,21 +24,7 @@ impl SimulatedBinaryCrossover {
 
     fn sbx_crossover(&self, x1: f64, x2: f64, lower: f64, upper: f64, rng: &mut SmallRng) -> (f64, f64) {
         if (x2 - x1).abs() > f64::EPSILON {
-            let y1 = x1.min(x2);
-            let y2 = x1.max(x2);
-
-            let beta = 1.0 + 2.0 * (y1 - lower) / (y2 - y1);
-            let alpha = 2.0 - beta.powf(-(self.distribution_index + 1.0));
-            let rand = rng.gen::<f64>();
-
-            let betaq = if rand <= 1.0 / alpha {
-                (rand * alpha).powf(1.0 / (self.distribution_index + 1.0))
-            } else {
-                (1.0 / (2.0 - rand * alpha)).powf(1.0 / (self.distribution_index + 1.0))
-            };
-
-            let mut c1 = 0.5 * ((y1 + y2) - betaq * (y2 - y1));
-            let mut c2 = 0.5 * ((y1 + y2) + betaq * (y2 - y1));
+            let (mut c1, mut c2) = sbx_children(x1, x2, lower, upper, self.distribution_index, rng.gen());
 
             if rng.gen::<bool>() {
                 std::mem::swap(&mut c1, &mut c2);
@@ -49,6 +35,21 @@ impl SimulatedBinaryCrossover {
             (x1, x2)
         }
     }
+}
+
+/// Bounded SBX (Deb & Agrawal) for one gene: the (lower, upper) child of two distinct parents,
+/// given a uniform draw `u` in `[0, 1)`.
+fn sbx_children(x1: f64, x2: f64, lower: f64, upper: f64, eta: f64, u: f64) -> (f64, f64) {
+    let (y1, y2) = (x1.min(x2), x1.max(x2));
+    let gap = y2 - y1;
+    // Spread factor for a child with `room` between its parent and the bound on its side.
+    let spread = |room: f64| {
+        let alpha = 2.0 - (1.0 + 2.0 * room / gap).powf(-(eta + 1.0));
+        let t = u * alpha;
+        (if t <= 1.0 { t } else { 1.0 / (2.0 - t) }).powf(1.0 / (eta + 1.0))
+    };
+    let (down, up) = (spread(y1 - lower), spread(upper - y2));
+    (0.5 * ((y1 + y2) - down * gap), 0.5 * ((y1 + y2) + up * gap))
 }
 
 impl Crossover for SimulatedBinaryCrossover {
@@ -143,11 +144,7 @@ impl Crossover for ParentCentricCrossover {
                 SolutionDataTypes::Real(real) => {
                     let lower = real.lower_bound.unwrap_or(f64::MIN);
                     let upper = real.upper_bound.unwrap_or(f64::MAX);
-                    let mut sum = 0.0;
-                    for _ in 0..self.nparents {
-                        sum += parent1.solution[i] + parent2.solution[i];
-                    }
-                    let avg = sum / self.nparents as f64;
+                    let avg = 0.5 * (parent1.solution[i] + parent2.solution[i]);
                     let mut c1 = parent1.solution[i] + self.eta * (avg - parent1.solution[i]);
                     let mut c2 = parent2.solution[i] + self.eta * (avg - parent2.solution[i]);
 
@@ -160,11 +157,7 @@ impl Crossover for ParentCentricCrossover {
                 SolutionDataTypes::Integer(integer) => {
                     let lower = integer.lower_bound.unwrap_or(i64::MIN) as f64;
                     let upper = integer.upper_bound.unwrap_or(i64::MAX) as f64;
-                    let mut sum = 0.0;
-                    for _ in 0..self.nparents {
-                        sum += parent1.solution[i] + parent2.solution[i];
-                    }
-                    let avg = sum / self.nparents as f64;
+                    let avg = 0.5 * (parent1.solution[i] + parent2.solution[i]);
                     let mut c1 = parent1.solution[i] + self.eta * (avg - parent1.solution[i]);
                     let mut c2 = parent2.solution[i] + self.eta * (avg - parent2.solution[i]);
 
@@ -205,11 +198,7 @@ impl Crossover for UnimodalDistributionCrossover {
             if let SolutionDataTypes::Real(real) = solution_type {
                 let lower = real.lower_bound.unwrap_or(f64::MIN);
                 let upper = real.upper_bound.unwrap_or(f64::MAX);
-                let mut sum = 0.0;
-                for _j in 0..self.nparents {
-                    sum += parent1.solution[i] + parent2.solution[i];
-                }
-                let avg = sum / self.nparents as f64;
+                let avg = 0.5 * (parent1.solution[i] + parent2.solution[i]);
                 let mut c1 = parent1.solution[i] + self.eta * (avg - parent1.solution[i]);
                 let mut c2 = parent2.solution[i] + self.eta * (avg - parent2.solution[i]);
 
@@ -741,5 +730,72 @@ mod tests {
         let children = cm.perform_crossover(&parent1, &parent2, &mut test_rng());
         assert_ne!(children[0].solution, parent1.solution);
         assert_ne!(children[1].solution, parent2.solution);
+    }
+
+    /// Reflecting both parents across the middle of the range must reflect the children. Any
+    /// real-valued operator that fails this pulls the search toward one end of the range.
+    #[test]
+    fn real_crossovers_are_mirror_symmetric() {
+        let (lo, hi, n) = (-1.0, 3.0, 8);
+        let problem = Arc::new(Problem::new(
+            n, 1, None, None, None,
+            vec![SolutionDataTypes::Real(Real::new(Some(lo), Some(hi))); n],
+            |x| vec![x[0]],
+        ));
+        let operators: Vec<(&str, Box<dyn Crossover>)> = vec![
+            ("sbx", Box::new(SimulatedBinaryCrossover::new(None, None))),
+            ("sbx eta=2", Box::new(SimulatedBinaryCrossover::new(None, Some(2.0)))),
+            ("de", Box::new(DifferentialEvolutionCrossover::new(None, None))),
+            ("blend", Box::new(BlendCrossover { probability: 1.0, alpha: 0.5 })),
+            ("arithmetic", Box::new(ArithmeticCrossover { probability: 1.0 })),
+            ("pcx", Box::new(ParentCentricCrossover { nparents: 2, noffspring: 2, eta: 0.1, zeta: 0.1 })),
+            ("undx", Box::new(UnimodalDistributionCrossover {
+                probability: 1.0, distribution_index: 20.0, nparents: 2, zeta: 0.5, eta: 0.35,
+            })),
+        ];
+        let parent = |genes: Vec<f64>| {
+            let mut s = Solution::new(Arc::clone(&problem));
+            s.solution = genes;
+            s
+        };
+        let mut failed = Vec::new();
+        for (name, op) in &operators {
+            let mut rng = test_rng();
+            let worst = (0..200u64)
+                .map(|seed| {
+                    let a: Vec<f64> = (0..n).map(|_| rng.gen_range(lo..=hi)).collect();
+                    let b: Vec<f64> = (0..n).map(|_| rng.gen_range(lo..=hi)).collect();
+                    let flip = |g: &[f64]| g.iter().map(|x| lo + hi - x).collect::<Vec<f64>>();
+                    let cross = |a: Vec<f64>, b: Vec<f64>| {
+                        op.crossover(&parent(a), &parent(b), &mut SmallRng::seed_from_u64(seed))
+                    };
+                    let (m1, m2) = cross(flip(&a), flip(&b));
+                    let (c1, c2) = cross(a, b);
+                    (0..n)
+                        .map(|i| {
+                            // Which child is which may swap, so compare the pair, not the order.
+                            let (p, q) = (c1.solution[i], c2.solution[i]);
+                            let (r, s) = (lo + hi - m1.solution[i], lo + hi - m2.solution[i]);
+                            (p.min(q) - r.min(s)).abs().max((p.max(q) - r.max(s)).abs())
+                        })
+                        .fold(0.0, f64::max)
+                })
+                .fold(0.0, f64::max);
+            if worst > 1e-9 {
+                failed.push(format!("{name}: off by up to {worst:.3}"));
+            }
+        }
+        assert!(failed.is_empty(), "not mirror-symmetric: {failed:?}");
+    }
+
+    /// Bounded SBX keeps both children inside the range by itself, with no clamping needed.
+    #[test]
+    fn sbx_children_stay_in_bounds() {
+        let mut rng = test_rng();
+        for _ in 0..20_000 {
+            let (a, b, u) = (rng.gen::<f64>(), rng.gen::<f64>(), rng.gen::<f64>());
+            let (c1, c2) = sbx_children(a, b, 0.0, 1.0, 20.0, u);
+            assert!(c1 >= -1e-12 && c2 <= 1.0 + 1e-12, "parents {a}, {b}, u={u} -> {c1}, {c2}");
+        }
     }
 }

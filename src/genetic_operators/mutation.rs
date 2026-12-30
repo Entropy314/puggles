@@ -208,6 +208,21 @@ impl PolynomialMutation {
     }
 }
 
+/// Bounded polynomial mutation (Deb & Agrawal): the signed step for a gene at `x` in
+/// `[lower, upper]`, given a uniform draw `u` in `[0, 1)`. `u < 0.5` steps down, the rest up,
+/// each scaled so the result stays inside its bound.
+fn polynomial_step(x: f64, lower: f64, upper: f64, eta: f64, u: f64) -> f64 {
+    let width = upper - lower;
+    let root = 1.0 / (eta + 1.0);
+    if u < 0.5 {
+        let room = 1.0 - (x - lower) / width;
+        ((2.0 * u + (1.0 - 2.0 * u) * room.powf(eta + 1.0)).powf(root) - 1.0) * width
+    } else {
+        let room = 1.0 - (upper - x) / width;
+        (1.0 - (2.0 * (1.0 - u) + 2.0 * (u - 0.5) * room.powf(eta + 1.0)).powf(root)) * width
+    }
+}
+
 impl Mutation for PolynomialMutation {
     fn mutate(&self, parent: &Solution, index: usize, rng: &mut SmallRng) -> f64 {
         match &parent.problem.solution_data_types[index] {
@@ -216,20 +231,9 @@ impl Mutation for PolynomialMutation {
                 let upper_bound = integer.upper_bound.unwrap_or(i64::MAX) as f64;
 
                 if rng.gen::<f64>() < self.probability {
-                    let u = rng.gen::<f64>();
-                    let dx = upper_bound - lower_bound;
-                    let delta = if u < 0.5 {
-                        let bl = (parent.solution[index] - lower_bound) / dx;
-                        (2.0 * u + (1.0 - 2.0 * u) * (1.0 - bl).powf(self.distribution_index + 1.0))
-                            .powf(1.0 / (self.distribution_index + 1.0))
-                            - 1.0
-                    } else {
-                        let bu = (upper_bound - parent.solution[index]) / dx;
-                        (2.0 * (1.0 - u) + 2.0 * (u - 0.5) * (1.0 - bu).powf(self.distribution_index + 1.0))
-                            .powf(1.0 / (self.distribution_index + 1.0))
-                            - 1.0
-                    };
-                    (parent.solution[index] + delta * dx).round().clamp(lower_bound, upper_bound)
+                    let x = parent.solution[index];
+                    let step = polynomial_step(x, lower_bound, upper_bound, self.distribution_index, rng.gen());
+                    (x + step).round().clamp(lower_bound, upper_bound)
                 } else {
                     parent.solution[index]
                 }
@@ -239,20 +243,9 @@ impl Mutation for PolynomialMutation {
                 let upper_bound = real.upper_bound.unwrap_or(f64::MAX);
 
                 if rng.gen::<f64>() < self.probability {
-                    let u = rng.gen::<f64>();
-                    let dx = upper_bound - lower_bound;
-                    let delta = if u < 0.5 {
-                        let bl = (parent.solution[index] - lower_bound) / dx;
-                        (2.0 * u + (1.0 - 2.0 * u) * (1.0 - bl).powf(self.distribution_index + 1.0))
-                            .powf(1.0 / (self.distribution_index + 1.0))
-                            - 1.0
-                    } else {
-                        let bu = (upper_bound - parent.solution[index]) / dx;
-                        (2.0 * (1.0 - u) + 2.0 * (u - 0.5) * (1.0 - bu).powf(self.distribution_index + 1.0))
-                            .powf(1.0 / (self.distribution_index + 1.0))
-                            - 1.0
-                    };
-                    (parent.solution[index] + delta * dx).clamp(lower_bound, upper_bound)
+                    let x = parent.solution[index];
+                    let step = polynomial_step(x, lower_bound, upper_bound, self.distribution_index, rng.gen());
+                    (x + step).clamp(lower_bound, upper_bound)
                 } else {
                     parent.solution[index]
                 }
@@ -452,5 +445,23 @@ mod tests {
         assert!(child_solution_3 != parent.solution[4]);
     }
 
-
+    /// Reflecting the range must reflect the result: a gene at `x` with draw `u` and its mirror
+    /// image with draw `1 - u` take opposite steps. A sign slip in either half breaks this.
+    #[test]
+    fn polynomial_step_is_mirror_symmetric() {
+        let (lo, hi) = (-1.0, 3.0);
+        for eta in [1.0, 20.0] {
+            for i in 0..=20 {
+                let x = lo + (hi - lo) * i as f64 / 20.0;
+                for k in 1..100 {
+                    let u = k as f64 / 100.0;
+                    let step = polynomial_step(x, lo, hi, eta, u);
+                    let mirrored = polynomial_step(lo + hi - x, lo, hi, eta, 1.0 - u);
+                    assert!((step + mirrored).abs() < 1e-12, "x={x} u={u} eta={eta}: {step} vs {mirrored}");
+                    assert!(if u < 0.5 { step <= 0.0 } else { step >= 0.0 }, "x={x} u={u}: step {step}");
+                    assert!((lo - 1e-12..=hi + 1e-12).contains(&(x + step)), "x={x} u={u} leaves the bounds");
+                }
+            }
+        }
+    }
 }

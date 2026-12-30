@@ -424,3 +424,79 @@ fn checkpoint_without_magnitude_field_still_loads() {
     assert_eq!(state.nfe, 7);
     assert_eq!(state.population[0].constraint_violation_magnitude, 0.0);
 }
+
+// ---------------------------------------------------------------------------
+// 0.3.1 — default operators biased toward the lower bound; NaN objectives could win
+// ---------------------------------------------------------------------------
+
+/// Mirror-image problems must be equally hard. Polynomial mutation could only step down, so an
+/// optimum at the upper bound was missed by orders of magnitude more than one at the lower.
+#[test]
+fn optimum_at_either_bound_is_equally_easy() {
+    fn at_lower(x: &Vec<f64>) -> Vec<f64> {
+        vec![x.iter().map(|v| v * v).sum()]
+    }
+    fn at_upper(x: &Vec<f64>) -> Vec<f64> {
+        vec![x.iter().map(|v| (1.0 - v) * (1.0 - v)).sum()]
+    }
+    let median_error = |f: fn(&Vec<f64>) -> Vec<f64>| {
+        let types = vec![SolutionDataTypes::Real(Real::new(Some(0.0), Some(1.0))); 10];
+        let problem = Arc::new(Problem::new(10, 1, None, None, None, types, f));
+        let mut errors: Vec<f64> = (0..15)
+            .map(|seed| {
+                let mut ga = NSGAII::new(Arc::clone(&problem), 50, ExecutionMode::Sequential).with_seed(seed);
+                ga.run(5_000);
+                ga.get_archive().iter().map(|s| s.objective_fitness_values[0]).fold(f64::INFINITY, f64::min)
+            })
+            .collect();
+        errors.sort_by(f64::total_cmp);
+        errors[7]
+    };
+    let (lower, upper) = (median_error(at_lower), median_error(at_upper));
+    assert!(lower < 1e-3 && upper < 1e-3, "median error: optimum at 0 -> {lower:.1e}, at 1 -> {upper:.1e}");
+}
+
+/// Half the range is invalid. NaN used to tie with every value, so an invalid solution that
+/// looked good on the other objective beat every valid one; infinity is a legitimate "worst".
+fn invalid_below_half(invalid: fn(f64) -> f64) -> impl Fn(&Vec<f64>) -> Vec<f64> {
+    move |x| vec![if x[0] < 0.5 { invalid(x[0]) } else { 1.0 - x[0] }, x[0]]
+}
+
+#[test]
+fn invalid_objectives_never_reach_the_archive() {
+    fn nan(x: &Vec<f64>) -> Vec<f64> {
+        invalid_below_half(|_| f64::NAN)(x)
+    }
+    fn infinite(x: &Vec<f64>) -> Vec<f64> {
+        // Worst on both objectives, the usual penalty for a failed evaluation.
+        if x[0] < 0.5 { vec![f64::INFINITY; 2] } else { vec![1.0 - x[0], x[0]] }
+    }
+    for f in [nan, infinite] {
+        let problem = Arc::new(Problem::new(
+            1, 2, None, None, None,
+            vec![SolutionDataTypes::Real(Real::new(Some(0.0), Some(1.0)))], f,
+        ));
+        for seed in 0..10 {
+            let mut ga2 = NSGAII::new(Arc::clone(&problem), 50, ExecutionMode::Sequential).with_seed(seed);
+            ga2.run(2_000);
+            let mut ga3 = NSGAIII::new(Arc::clone(&problem), 50, 12, ExecutionMode::Sequential).with_seed(seed);
+            ga3.run(2_000);
+            for (name, front) in [("NSGA-II", ga2.get_archive()), ("NSGA-III", ga3.get_archive())] {
+                assert!(front.len() > 1, "{name}: {} solutions", front.len());
+                assert!(front.iter().all(|s| s.solution[0] >= 0.5), "{name}: an invalid solution was kept");
+            }
+        }
+    }
+}
+
+/// A constraint that evaluates to NaN is not satisfied.
+#[test]
+fn nan_constraint_is_a_violation() {
+    let types = vec![SolutionDataTypes::Real(Real::new(Some(0.0), Some(1.0)))];
+    let problem = Problem::new(1, 1, None, None, None, types, |x| vec![x[0]])
+        .with_variable_constraints(vec![|_: &Vec<f64>| f64::NAN]);
+    let mut s = Solution::new(Arc::new(problem));
+    s.evaluate();
+    assert!(!s.feasible && s.constraint_violation == 1);
+    assert!(s.constraint_violation_magnitude > 0.0, "magnitude {}", s.constraint_violation_magnitude);
+}

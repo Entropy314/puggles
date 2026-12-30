@@ -355,7 +355,8 @@ impl Solution {
         // Folded here so all evaluation paths (sequential, batch, GPU) count it.
         if let Some(gs) = &self.problem.variable_constraints {
             for g in gs {
-                if g(&self.solution) > 0.0 {
+                let value = g(&self.solution);
+                if value > 0.0 || value.is_nan() {
                     constraint_violation += 1;
                 }
             }
@@ -369,7 +370,7 @@ impl Solution {
     /// Objective bounds contribute their overshoot (`obj - bound` for `<`/`<=`, `bound - obj`
     /// for `>`/`>=`, `|obj - bound|` for `==`). A violated `!=` has no natural distance — the
     /// objective *equals* a value it must not — so it contributes a flat 1.0.
-    /// Decision-variable constraints contribute `max(0, g(x))`.
+    /// Decision-variable constraints contribute `max(0, g(x))`, or a flat 1.0 when `g(x)` is NaN.
     pub fn calculate_constraint_violation_magnitude(&self) -> f64 {
         let mut total = 0.0;
 
@@ -394,7 +395,9 @@ impl Solution {
 
         if let Some(gs) = &self.problem.variable_constraints {
             for g in gs {
-                total += g(&self.solution).max(0.0);
+                let value = g(&self.solution);
+                // NaN is a violation with no distance, so it counts once, like `!=` above.
+                total += if value.is_nan() { 1.0 } else { value.max(0.0) };
             }
         }
 
