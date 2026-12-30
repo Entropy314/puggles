@@ -16,6 +16,9 @@ sysinfo  = { version = "0.33", default-features = false, features = ["system"] }
 # Single-objective Rust GA libraries, for the §7 cross-library comparison (bench_singleobj).
 genevo            = "0.7"
 genetic_algorithm = "0.27"
+# The Rust rival for optimizer overhead (bench_overhead). moors' API uses ndarray 0.16.
+moors   = "0.2.11"
+ndarray = "0.16"
 # CubeCL feasibility check (bench_cubecl): GPU kernels written in Rust, run through wgpu/Metal.
 cubecl = { version = "0.10", features = ["wgpu"], optional = true }
 
