@@ -3,8 +3,24 @@
 //!
 //! All of these assume **minimization**. Negate any maximized objective before calling.
 
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use puggles::metrics;
+
+/// Exact hypervolume for any number of objectives: the volume the front dominates, up to
+/// `reference`. The cost grows quickly with the number of objectives.
+///
+/// Args:
+///     front: List of objective vectors (minimization space).
+///     reference: One value per objective, worse than every point on the front. Points beyond it
+///         are ignored.
+#[pyfunction]
+pub fn hypervolume(py: Python<'_>, front: Vec<Vec<f64>>, reference: Vec<f64>) -> PyResult<f64> {
+    if front.iter().any(|p| p.len() != reference.len()) {
+        return Err(PyValueError::new_err("every point in front needs as many values as reference"));
+    }
+    Ok(py.detach(|| metrics::hypervolume(&front, &reference)))
+}
 
 /// Exact 2-objective hypervolume (dominated area) relative to a reference (nadir) point.
 ///
@@ -23,6 +39,14 @@ pub fn hypervolume_2d(front: Vec<Vec<f64>>, reference: (f64, f64)) -> f64 {
 #[pyfunction]
 pub fn igd(front: Vec<Vec<f64>>, reference_set: Vec<Vec<f64>>) -> f64 {
     metrics::igd(&front, &reference_set)
+}
+
+/// IGD+: like `igd`, but only counts the objectives in which the front point is worse than the
+/// reference point. It never prefers a dominated front, so use it when the reference set is only
+/// an approximation of the true front.
+#[pyfunction]
+pub fn igd_plus(front: Vec<Vec<f64>>, reference_set: Vec<Vec<f64>>) -> f64 {
+    metrics::igd_plus(&front, &reference_set)
 }
 
 /// Schott spacing: standard deviation of each point's nearest-neighbour distance. Lower means

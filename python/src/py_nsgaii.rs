@@ -209,18 +209,14 @@ impl PyNSGAII {
         self.problem.clone_ref(py)
     }
 
-    /// Hypervolume of the last run's archive against `reference`, a 2-tuple nadir point.
+    /// Hypervolume of the last run's archive against `reference`, a nadir point with one value
+    /// per objective.
     ///
     /// Computed in minimization space: maximized objectives are negated first, so the value is
-    /// comparable across runs regardless of `direction`. Two objectives only.
-    fn archive_hypervolume(&self, py: Python<'_>, reference: (f64, f64)) -> PyResult<f64> {
-        let store = extract_store(py, &self.problem)?;
-        if store.problem.number_of_objectives != 2 {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "archive_hypervolume needs exactly 2 objectives (exact hypervolume is 2-D only)",
-            ));
-        }
-        Ok(self.current().map_or(0.0, |ga| ga.archive_hypervolume([reference.0, reference.1])))
+    /// comparable across runs regardless of `direction`.
+    fn archive_hypervolume(&self, py: Python<'_>, reference: Vec<f64>) -> PyResult<f64> {
+        check_reference(&extract_store(py, &self.problem)?, &reference)?;
+        Ok(self.current().map_or(0.0, |ga| ga.archive_hypervolume(&reference)))
     }
 
     /// Serialize the current population, archive, and evaluation count to a JSON string.
@@ -248,12 +244,13 @@ impl PyNSGAII {
 
     /// Run until the evaluation budget is spent or the archive's hypervolume plateaus.
     ///
-    /// Diversity-aware stopping for 2-objective problems: unlike a per-objective-best plateau,
-    /// hypervolume also responds to the front filling in. Returns the generation count.
+    /// Unlike a per-objective-best plateau, hypervolume also responds to the front filling in. It
+    /// is computed every generation, which gets slow from about 7 objectives. Returns the
+    /// generation count.
     ///
     /// Args:
     ///     max_nfe: Evaluation budget.
-    ///     reference: Nadir point (2 floats), worse than every expected front point.
+    ///     reference: Nadir point (one float per objective), worse than every expected front point.
     ///     patience: Generations without improvement before stopping.
     ///     epsilon: Minimum hypervolume gain that counts as improvement.
     #[pyo3(signature = (max_nfe, reference, patience = 20, epsilon = 1e-6))]
@@ -261,19 +258,15 @@ impl PyNSGAII {
         &mut self,
         py: Python<'_>,
         max_nfe: usize,
-        reference: (f64, f64),
+        reference: Vec<f64>,
         patience: usize,
         epsilon: f64,
     ) -> PyResult<usize> {
         let store = extract_store(py, &self.problem)?;
-        if store.problem.number_of_objectives != 2 {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "run_until_hv_converged needs exactly 2 objectives (exact hypervolume is 2-D only)",
-            ));
-        }
+        check_reference(&store, &reference)?;
         let mut ga = self.build(py, &store);
         let mut converge =
-            || reraise(|| ga.run_until_hv_converged(max_nfe, patience, epsilon, [reference.0, reference.1]));
+            || reraise(|| ga.run_until_hv_converged(max_nfe, patience, epsilon, &reference));
         let generations = if store.needs_gil { converge()? } else { py.detach(converge)? };
         self.keep(ga);
         Ok(generations)
@@ -285,6 +278,17 @@ impl PyNSGAII {
             self.population_size, self.execution_mode, self.nfe()
         )
     }
+}
+
+fn check_reference(store: &StoreData, reference: &[f64]) -> PyResult<()> {
+    let m = store.problem.number_of_objectives;
+    if reference.len() != m {
+        return Err(pyo3::exceptions::PyValueError::new_err(format!(
+            "reference needs one value per objective ({m}), got {}",
+            reference.len()
+        )));
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

@@ -1,3 +1,4 @@
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use puggles::benchmark_objective_functions;
 use puggles::core::Problem;
@@ -31,41 +32,53 @@ pub fn xyz_objective(x: Vec<f64>) -> Vec<f64> {
     benchmark_objective_functions::xyz_objective(&x)
 }
 
-#[pyfunction]
-pub fn dtlz1(x: Vec<f64>) -> Vec<f64> {
-    benchmark_objective_functions::dtlz1(&x)
+/// The core functions panic on sizes they can't work with; this makes them a ValueError.
+fn check_sizes(name: &str, variables: usize, number_of_objectives: usize) -> PyResult<()> {
+    let dtlz = name.starts_with("dtlz");
+    if dtlz && number_of_objectives < 2 {
+        return Err(PyValueError::new_err(format!("{name} needs at least 2 objectives")));
+    }
+    let needed = match name {
+        _ if dtlz => number_of_objectives,
+        "zdt1" | "zdt2" | "zdt3" | "zdt4" | "zdt6" => 2,
+        "xyz_objective" => 3,
+        _ => 1,
+    };
+    if variables < needed {
+        return Err(PyValueError::new_err(format!("{name} needs at least {needed} variables, got {variables}")));
+    }
+    Ok(())
 }
 
-#[pyfunction]
-pub fn dtlz2(x: Vec<f64>) -> Vec<f64> {
-    benchmark_objective_functions::dtlz2(&x)
+macro_rules! dtlz {
+    ($($name:ident)*) => {$(
+        #[pyfunction]
+        #[pyo3(signature = (x, number_of_objectives = 3))]
+        pub fn $name(x: Vec<f64>, number_of_objectives: usize) -> PyResult<Vec<f64>> {
+            check_sizes(stringify!($name), x.len(), number_of_objectives)?;
+            Ok(benchmark_objective_functions::$name(&x, number_of_objectives))
+        }
+    )*};
 }
+dtlz!(dtlz1 dtlz2 dtlz3 dtlz5 dtlz6 dtlz7);
 
 #[pyfunction]
-pub fn dtlz3(x: Vec<f64>) -> Vec<f64> {
-    benchmark_objective_functions::dtlz3(&x)
+#[pyo3(signature = (x, number_of_objectives = 3, alpha = 100.0))]
+pub fn dtlz4(x: Vec<f64>, number_of_objectives: usize, alpha: f64) -> PyResult<Vec<f64>> {
+    check_sizes("dtlz4", x.len(), number_of_objectives)?;
+    Ok(benchmark_objective_functions::dtlz4(&x, number_of_objectives, alpha))
 }
 
-#[pyfunction]
-#[pyo3(signature = (x, alpha=100.0))]
-pub fn dtlz4(x: Vec<f64>, alpha: f64) -> Vec<f64> {
-    benchmark_objective_functions::dtlz4(&x, alpha)
+macro_rules! zdt {
+    ($($name:ident)*) => {$(
+        #[pyfunction]
+        pub fn $name(x: Vec<f64>) -> PyResult<Vec<f64>> {
+            check_sizes(stringify!($name), x.len(), 2)?;
+            Ok(benchmark_objective_functions::$name(&x))
+        }
+    )*};
 }
-
-#[pyfunction]
-pub fn dtlz5(x: Vec<f64>) -> Vec<f64> {
-    benchmark_objective_functions::dtlz5(&x)
-}
-
-#[pyfunction]
-pub fn dtlz6(x: Vec<f64>) -> Vec<f64> {
-    benchmark_objective_functions::dtlz6(&x)
-}
-
-#[pyfunction]
-pub fn dtlz7(x: Vec<f64>) -> Vec<f64> {
-    benchmark_objective_functions::dtlz7(&x)
-}
+zdt!(zdt1 zdt2 zdt3 zdt4 zdt6);
 
 /// Create a Problem pre-configured with a built-in benchmark function.
 ///
@@ -73,11 +86,13 @@ pub fn dtlz7(x: Vec<f64>) -> Vec<f64> {
 /// enabling true multi-threaded parallelism.
 ///
 /// Args:
-///     name: Benchmark name ("dtlz1"-"dtlz7", "paraboloid_5", "paraboloid_5_loc",
-///           "paraboloid_hyper_5", "simple_objective", "xyz_objective").
+///     name: "dtlz1"-"dtlz7" (any number of objectives; "dtlz4" uses alpha = 100), "zdt1"-"zdt4",
+///           "zdt6", "paraboloid_5", "paraboloid_5_loc", "paraboloid_hyper_5",
+///           "simple_objective" or "xyz_objective".
 ///     solution_length: Number of decision variables.
-///     number_of_objectives: Number of objectives returned by the function.
-///     bounds: List of (lower, upper) tuples for each variable. All treated as Real.
+///     number_of_objectives: Number of objectives.
+///     bounds: List of (lower, upper) tuples for each variable. All treated as Real. DTLZ and ZDT
+///         use (0, 1), except that ZDT4 uses (-5, 5) for all but the first variable.
 ///     direction: Optional list of -1/1 per objective (default: all -1 for minimize).
 #[pyfunction]
 #[pyo3(signature = (name, solution_length, number_of_objectives, bounds, direction=None))]
@@ -88,47 +103,46 @@ pub fn create_benchmark_problem(
     bounds: Vec<(f64, f64)>,
     direction: Option<Vec<i8>>,
 ) -> PyResult<PyProblem> {
+    use benchmark_objective_functions as b;
     if bounds.len() != solution_length {
-        return Err(pyo3::exceptions::PyValueError::new_err(
-            "bounds length must match solution_length",
-        ));
+        return Err(PyValueError::new_err("bounds length must match solution_length"));
     }
 
-    let obj_fn: fn(&Vec<f64>) -> Vec<f64> = match name {
-        "dtlz1" => benchmark_objective_functions::dtlz1,
-        "dtlz2" => benchmark_objective_functions::dtlz2,
-        "dtlz3" => benchmark_objective_functions::dtlz3,
-        "dtlz5" => benchmark_objective_functions::dtlz5,
-        "dtlz6" => benchmark_objective_functions::dtlz6,
-        "dtlz7" => benchmark_objective_functions::dtlz7,
-        "paraboloid_5" => benchmark_objective_functions::parabloid_5,
-        "paraboloid_5_loc" => benchmark_objective_functions::parabloid_5_loc,
-        "paraboloid_hyper_5" => benchmark_objective_functions::parabloid_hyper_5,
-        "simple_objective" => benchmark_objective_functions::simple_objective,
-        "xyz_objective" => benchmark_objective_functions::xyz_objective,
+    let m = number_of_objectives;
+    let objective: Box<dyn Fn(&Vec<f64>) -> Vec<f64> + Send + Sync> = match name {
+        "dtlz1" => Box::new(move |x| b::dtlz1(x, m)),
+        "dtlz2" => Box::new(move |x| b::dtlz2(x, m)),
+        "dtlz3" => Box::new(move |x| b::dtlz3(x, m)),
+        "dtlz4" => Box::new(move |x| b::dtlz4(x, m, 100.0)),
+        "dtlz5" => Box::new(move |x| b::dtlz5(x, m)),
+        "dtlz6" => Box::new(move |x| b::dtlz6(x, m)),
+        "dtlz7" => Box::new(move |x| b::dtlz7(x, m)),
+        "zdt1" => Box::new(|x| b::zdt1(x)),
+        "zdt2" => Box::new(|x| b::zdt2(x)),
+        "zdt3" => Box::new(|x| b::zdt3(x)),
+        "zdt4" => Box::new(|x| b::zdt4(x)),
+        "zdt6" => Box::new(|x| b::zdt6(x)),
+        "paraboloid_5" => Box::new(b::parabloid_5),
+        "paraboloid_5_loc" => Box::new(b::parabloid_5_loc),
+        "paraboloid_hyper_5" => Box::new(b::parabloid_hyper_5),
+        "simple_objective" => Box::new(b::simple_objective),
+        "xyz_objective" => Box::new(b::xyz_objective),
         _ => {
-            return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                "Unknown benchmark '{}'. Available: dtlz1-dtlz7, paraboloid_5, paraboloid_5_loc, \
-                 paraboloid_hyper_5, simple_objective, xyz_objective",
-                name
+            return Err(PyValueError::new_err(format!(
+                "Unknown benchmark '{name}'. Available: dtlz1-dtlz7, zdt1-zdt4, zdt6, paraboloid_5, \
+                 paraboloid_5_loc, paraboloid_hyper_5, simple_objective, xyz_objective"
             )))
         }
     };
+    check_sizes(name, solution_length, m)?;
 
-    // Probe the benchmark once: several of these derive their objective count from the
-    // solution length, so a mismatch with `number_of_objectives` is easy to request by
-    // accident. Caught here it is a ValueError; left alone it used to surface as an
-    // index-out-of-bounds panic from inside the dominance comparison, mid-run.
+    // Evaluate it once, so a wrong `number_of_objectives` is an error here and not mid-run.
     let probe: Vec<f64> = bounds.iter().map(|&(lo, hi)| 0.5 * (lo + hi)).collect();
-    let produced = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| obj_fn(&probe).len()))
-        .map_err(|_| {
-            pyo3::exceptions::PyValueError::new_err(format!(
-                "benchmark '{name}' could not be evaluated at solution_length={solution_length}.                  Several benchmarks require a minimum number of variables (DTLZ needs at least 6)."
-            ))
-        })?;
-    if produced != number_of_objectives {
-        return Err(pyo3::exceptions::PyValueError::new_err(format!(
-            "benchmark '{name}' returns {produced} objective(s) at solution_length={solution_length},              but number_of_objectives={number_of_objectives} was requested. Pass              number_of_objectives={produced}, or choose a benchmark whose objective count matches."
+    let produced = objective(&probe).len();
+    if produced != m {
+        return Err(PyValueError::new_err(format!(
+            "benchmark '{name}' returns {produced} objective(s) with {solution_length} variables, but \
+             number_of_objectives={m} was requested"
         )));
     }
 
@@ -137,7 +151,7 @@ pub fn create_benchmark_problem(
         .map(|&(lo, hi)| SolutionDataTypes::Real(Real::new(Some(lo), Some(hi))))
         .collect();
 
-    let problem = Problem::try_new(solution_length, number_of_objectives, None, None, direction, data_types, obj_fn)
-        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+    let problem = Problem::try_new(solution_length, m, None, None, direction, data_types, objective)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(PyProblem { store: ProblemStore { problem: Arc::new(problem), needs_gil: false } })
 }

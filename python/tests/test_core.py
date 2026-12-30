@@ -1,5 +1,7 @@
 """Core wheel tests that hold with or without the optional dashboard add-on."""
 
+import ast
+import pathlib
 import subprocess
 import sys
 
@@ -126,6 +128,59 @@ def test_metrics_and_hypervolume_stop(problem):
     front = [s.objectives for s in ga.get_archive()]
     assert ga.archive_hypervolume((11.0, 11.0)) == pytest.approx(pg.hypervolume_2d(front, (11.0, 11.0)))
     assert pg.spacing(front) >= 0 and pg.igd(front, front) == 0
+    with pytest.raises(ValueError, match="one value per objective"):
+        ga.archive_hypervolume((11.0, 11.0, 11.0))
+
+
+def test_benchmarks_and_metrics_match_pymoo():
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("pymoo")
+    from pymoo.indicators.hv import HV
+    from pymoo.indicators.igd_plus import IGDPlus
+    from pymoo.problems import get_problem
+
+    rng = np.random.default_rng(4)
+    for name in ["zdt1", "zdt2", "zdt3", "zdt4", "zdt6"]:
+        theirs = get_problem(name)
+        X = theirs.xl + rng.random((50, theirs.n_var)) * (theirs.xu - theirs.xl)
+        assert np.array([getattr(pg, name)(list(x)) for x in X]) == pytest.approx(theirs.evaluate(X), rel=1e-12)
+    for number in range(1, 8):
+        for m in (2, 3, 5):
+            theirs = get_problem(f"dtlz{number}", n_var=m + 9, n_obj=m)
+            X = rng.random((50, m + 9))
+            ours = np.array([getattr(pg, f"dtlz{number}")(list(x), m) for x in X])
+            assert ours == pytest.approx(theirs.evaluate(X), rel=1e-9, abs=1e-12), (number, m)
+    for m in (3, 4, 5):
+        front, target = rng.random((60, m)), 0.8 * rng.random((60, m))
+        reference = np.full(m, 0.9)  # some points lie beyond it
+        assert pg.hypervolume(front, reference) == pytest.approx(HV(ref_point=reference)(front), rel=1e-10)
+        assert pg.igd_plus(front, target) == pytest.approx(IGDPlus(target)(front), rel=1e-12)
+
+
+def test_benchmark_problems():
+    for name in [f"dtlz{i}" for i in range(1, 8)]:
+        ga = pg.NSGAIII(pg.create_benchmark_problem(name, 8, 4, [(0.0, 1.0)] * 8), divisions=4, seed=1)
+        ga.run(500)
+        assert len(ga.get_archive()[0].objectives) == 4
+    assert pg.create_benchmark_problem("zdt4", 3, 2, [(0.0, 1.0)] + [(-5.0, 5.0)] * 2)
+    for name, n, m in [("dtlz2", 3, 4), ("dtlz2", 3, 1), ("zdt1", 5, 3), ("zdt1", 1, 2), ("xyz_objective", 2, 2)]:
+        with pytest.raises(ValueError, match=name):
+            pg.create_benchmark_problem(name, n, m, [(0.0, 1.0)] * n)
+    with pytest.raises(ValueError, match="at least 3 variables"):
+        pg.dtlz1([0.5, 0.5])
+
+
+def test_type_stubs_cover_the_module():
+    stub = pathlib.Path(pg.__file__).with_name("_puggles.pyi").read_text()
+    listed = {n.name: n for n in ast.parse(stub).body if isinstance(n, (ast.ClassDef, ast.FunctionDef))}
+    for name, value in vars(pg._puggles).items():
+        if name.startswith("_"):
+            continue
+        assert name in listed, f"{name} is missing from _puggles.pyi"
+        members = {getattr(n, "name", None) or getattr(getattr(n, "target", None), "id", None)
+                   for n in getattr(listed[name], "body", [])}
+        missing = {m for m in vars(value) if not m.startswith("_")} - members if isinstance(value, type) else set()
+        assert not missing, f"{name}: {missing} missing from _puggles.pyi"
 
 
 def test_island_model_and_nsga3_batch_objective():

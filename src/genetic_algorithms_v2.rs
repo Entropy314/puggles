@@ -758,9 +758,13 @@ impl NSGAII {
     }
 
     /// Hypervolume of the current archive against `reference`, in minimization space.
-    /// Two objectives only — see [`crate::metrics::hypervolume_2d`].
-    pub fn archive_hypervolume(&self, reference: [f64; 2]) -> f64 {
-        crate::metrics::hypervolume_2d(&self.front_in_minimization_space(), reference)
+    /// `reference` has one value per objective. See [`crate::metrics::hypervolume`] for the cost
+    /// with many objectives.
+    ///
+    /// # Panics
+    /// If `reference` has the wrong length.
+    pub fn archive_hypervolume(&self, reference: impl AsRef<[f64]>) -> f64 {
+        crate::metrics::hypervolume(&self.front_in_minimization_space(), reference.as_ref())
     }
 
     /// Run until the NFE budget is spent OR the archive's **hypervolume** plateaus.
@@ -772,21 +776,23 @@ impl NSGAII {
     /// generations. Returns the number of generations run.
     ///
     /// `reference` is the nadir point and must be worse (larger, in minimization space) than
-    /// every point you expect on the front; points beyond it contribute nothing.
+    /// every point you expect on the front; points beyond it contribute nothing. The hypervolume
+    /// is computed every generation, which gets slow from about 7 objectives.
     ///
     /// # Panics
-    /// If the problem does not have exactly 2 objectives.
+    /// If `reference` doesn't have one value per objective.
     pub fn run_until_hv_converged(
         &mut self,
         max_nfe: usize,
         patience: usize,
         epsilon: f64,
-        reference: [f64; 2],
+        reference: impl AsRef<[f64]>,
     ) -> usize {
+        let reference = reference.as_ref();
         assert_eq!(
-            self.problem.number_of_objectives, 2,
-            "run_until_hv_converged needs exactly 2 objectives (exact hypervolume is 2-D only); \
-             use run_until_converged for other objective counts"
+            reference.len(),
+            self.problem.number_of_objectives,
+            "run_until_hv_converged: the reference point needs one value per objective"
         );
         self.prime();
 
@@ -819,8 +825,8 @@ impl NSGAII {
     /// hasn't improved by more than `epsilon` for `patience` consecutive generations.
     /// Returns the number of generations run.
     ///
-    /// This tracks front *extent*, not spread. For a diversity-aware stop on 2-objective
-    /// problems, use [`run_until_hv_converged`](NSGAII::run_until_hv_converged).
+    /// This tracks front *extent*, not spread. For a diversity-aware stop, use
+    /// [`run_until_hv_converged`](NSGAII::run_until_hv_converged).
     pub fn run_until_converged(&mut self, max_nfe: usize, patience: usize, epsilon: f64) -> usize {
         self.prime();
 

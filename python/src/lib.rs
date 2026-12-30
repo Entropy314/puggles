@@ -49,11 +49,18 @@ fn _puggles(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_benchmarks::dtlz5, m)?)?;
     m.add_function(wrap_pyfunction!(py_benchmarks::dtlz6, m)?)?;
     m.add_function(wrap_pyfunction!(py_benchmarks::dtlz7, m)?)?;
+    m.add_function(wrap_pyfunction!(py_benchmarks::zdt1, m)?)?;
+    m.add_function(wrap_pyfunction!(py_benchmarks::zdt2, m)?)?;
+    m.add_function(wrap_pyfunction!(py_benchmarks::zdt3, m)?)?;
+    m.add_function(wrap_pyfunction!(py_benchmarks::zdt4, m)?)?;
+    m.add_function(wrap_pyfunction!(py_benchmarks::zdt6, m)?)?;
     m.add_function(wrap_pyfunction!(py_benchmarks::create_benchmark_problem, m)?)?;
 
     // Front-quality metrics (minimization space)
+    m.add_function(wrap_pyfunction!(py_metrics::hypervolume, m)?)?;
     m.add_function(wrap_pyfunction!(py_metrics::hypervolume_2d, m)?)?;
     m.add_function(wrap_pyfunction!(py_metrics::igd, m)?)?;
+    m.add_function(wrap_pyfunction!(py_metrics::igd_plus, m)?)?;
     m.add_function(wrap_pyfunction!(py_metrics::spacing, m)?)?;
 
     // Island-model parallelism

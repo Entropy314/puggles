@@ -62,7 +62,6 @@ def test_live_run_records_meta_and_frames(problem):
 
 
 def test_native_objective_runs_without_the_gil_and_nsgaiii_records():
-    # The built-in DTLZ functions return len(x) - 1 objectives: 7 variables -> 6 objectives.
     problem = pg.create_benchmark_problem("dtlz2", 7, 6, [(0.0, 1.0)] * 7)
     ga = pg.NSGAIII(problem, divisions=2, execution_mode="multithreaded", seed=2)
     with pg.Dashboard(problem, open_browser=False) as dash:

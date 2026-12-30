@@ -363,8 +363,8 @@ fn hv_convergence_stops_early_and_reports_hypervolume() {
 }
 
 #[test]
-#[should_panic(expected = "exactly 2 objectives")]
-fn hv_convergence_rejects_non_two_objective_problems() {
+#[should_panic(expected = "one value per objective")]
+fn hv_convergence_rejects_a_reference_of_the_wrong_length() {
     let problem = Arc::new(Problem::new(
         3,
         3,
