@@ -10,7 +10,7 @@
 //! intercepts of the hyperplane through the extreme points, and ties between equally crowded
 //! reference directions are broken at random. Parents differ: the paper picks them at random, this
 //! uses NSGA-II's rank and crowding tournament. Over 31 seeds on 21 test problems that was
-//! significantly better on one (WFG1) and worse on none.
+//! significantly better on two (WFG1, WFG5) and worse on one (DTLZ6).
 
 use crate::core::{ConfigError, EvalFn, Problem, Solution};
 use crate::dominance::{crowding_distance, fast_non_dominated_sort, ParetoDominance};
@@ -601,6 +601,8 @@ struct Normalizer {
     ideal: Vec<f64>,
     /// For each objective, the point closest to its axis seen so far.
     extremes: Vec<Vec<f64>>,
+    /// The worst value of each objective seen so far, which no intercept may exceed.
+    worst: Vec<f64>,
 }
 
 impl Normalizer {
@@ -614,6 +616,10 @@ impl Normalizer {
             self.ideal.resize(m, f64::INFINITY);
             for (o, ideal) in self.ideal.iter_mut().enumerate() {
                 *ideal = ideal.min(best(&points[..front], o));
+            }
+            self.worst.resize(m, f64::NEG_INFINITY);
+            for (o, w) in self.worst.iter_mut().enumerate() {
+                *w = w.max(worst(&points, o));
             }
             let ideal = &self.ideal;
             // How far a point is from axis `o`: its largest coordinate, the others weighted up.
@@ -637,7 +643,7 @@ impl Normalizer {
             .map(|o| {
                 let range = |n: usize| worst(&points[..n], o) - ideal[o];
                 let all = range(points.len());
-                let s = intercepts.as_ref().map_or(range(front), |i| i[o]);
+                let s = intercepts.as_ref().map_or(range(front), |i| i[o].min(self.worst[o] - ideal[o]));
                 if s > 1e-6 && s.is_finite() { s } else if all > 1e-12 { all } else { 1.0 }
             })
             .collect();
@@ -843,6 +849,16 @@ mod tests {
         let corner = vec![(0..3).map(|o| offset[o] + size[o] * [0.8, 0.1, 0.1][o]).collect()];
         let p = normalizer.normalize(corner, 1, true).remove(0);
         assert!((p.iter().sum::<f64>() - 1.0).abs() < 1e-9 && (p[0] - 0.8).abs() < 1e-9, "{p:?}");
+    }
+
+    #[test]
+    fn test_intercepts_never_exceed_the_worst_value_seen() {
+        // The plane through the first three points meets the axes at 2; nothing is worse than 1.
+        let front = [[1.0, 0.5, 0.5], [0.5, 1.0, 0.5], [0.5, 0.5, 1.0], [0.0, 0.6, 0.6], [0.6, 0.0, 0.6], [0.6, 0.6, 0.0]];
+        let points: Vec<Vec<f64>> = front.iter().map(|p| p.to_vec()).collect();
+        let far = intercepts(points[..3].to_vec()).unwrap();
+        assert!(far.iter().all(|v| (v - 2.0).abs() < 1e-9), "{far:?}");
+        assert_eq!(Normalizer::default().normalize(points.clone(), 6, true), points);
     }
 
     /// With more reference directions than places, every direction must get its turn.

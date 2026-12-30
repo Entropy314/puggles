@@ -44,7 +44,8 @@ NSGA-II runs on your own objectives give exactly the same results as in 0.4.0, e
   favoured the first of equally crowded reference directions. It now uses the paper's intercepts
   and picks at random. Over 31 seeds on 21 three-objective problems, hypervolume is significantly
   better on 9 (median on DTLZ5 0.184 → 0.193, C3-DTLZ1 0.18 → 0.29) and worse on 1 (DTLZ6, where
-  both are near 0).
+  both are near 0). Against pymoo's NSGA-III with the same settings it is now better on 2, worse on
+  2 and not significantly different on 17; it used to be worse on 11.
 - **Infeasible solutions are ranked by total violation,** as in the NSGA-II paper. The number of
   violated constraints used to come first. On 25 constrained test problems (31 seeds) neither rule
   was significantly better.

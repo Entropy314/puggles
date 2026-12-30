@@ -56,8 +56,8 @@ NOTES = {
                "Infeasible solutions are dropped (their default); if the first population has no feasible one, which "
                "is an error by default, they are kept instead.",
     "puggles": "puggles' NSGA-III picks parents by rank and crowding, as NSGA-II does. The paper and pymoo "
-               "pick them at random. In a separate test this was significantly better on WFG1 and made no "
-               "significant difference on 20 other problems.",
+               "pick them at random. In a separate test (31 seeds, 21 problems) this was significantly better "
+               "on WFG1 and WFG5 and worse on DTLZ6.",
     "deap": "DEAP's NSGA-II and NSGA-III have no constraint handling, so DEAP is absent from constrained problems.",
     "pygmo": "pygmo's NSGA-II does not accept constraints, it has no NSGA-III, and PyPI has it for Linux only. "
              "Its crossover probability must be below 1, so it is 0.999.",
