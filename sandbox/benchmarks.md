@@ -233,25 +233,27 @@ n and is *not* used here; the benchmark uses the standard M=3 form so fronts are
 
 | library | algorithm | ms / run | ±std | HV ↑ | IGD ↓ |
 | --- | --- | --- | --- | --- | --- |
-| **puggles (native)** | NSGA-II | **50.2** | 0.3 | 0.662 | 0.083 |
-| puggles (py) | NSGA-II | 85.0 | 12.2 | 0.659 | 0.084 |
+| **puggles (native)** | NSGA-II | **47.3** | 1.3 | 0.704 | 0.069 |
+| puggles (py) | NSGA-II | 79.2 | 1.1 | 0.701 | 0.072 |
 | pymoo | NSGA-II | 399.3 | 8.0 | 0.702 | 0.073 |
 | platypus | NSGA-II | 2153.6 | 31.3 | 0.700 | 0.073 |
 | DEAP | NSGA-II | 1540.1 | 13.1 | 0.701 | 0.073 |
-| puggles-III (py) | NSGA-III | 77.7 | 7.7 | 0.730 | 0.027 |
+| puggles-III (py) | NSGA-III | 70.7 | 0.3 | 0.742 | 0.005 |
 | pymoo-III | NSGA-III | 452.0 | 8.1 | **0.743** | **0.002** |
 
 **Speed:** puggles is fastest with both algorithms. NSGA-II is ~8× faster than pymoo native and
-~4.7× from Python; NSGA-III from Python is ~5.8× faster than pymoo's. The objective is a plain
-Python function for puggles (py), platypus and DEAP, and vectorized NumPy for pymoo.
+~5× from Python; NSGA-III from Python is ~6× faster than pymoo's. The objective is a plain Python
+function for puggles (py), platypus and DEAP, and vectorized NumPy for pymoo.
 
-**Quality: pymoo finds better fronts with either algorithm.** For three or more objectives use
-NSGA-III: NSGA-II ranks by crowding distance, which spreads solutions poorly as objectives grow.
-- *NSGA-III:* pymoo's is better on both metrics; the cause has not been found yet. An earlier
-  version of this section compared puggles' NSGA-III only with other libraries' NSGA-II and wrongly
-  said it wins outright.
-- *NSGA-II:* the gap comes from default crossover settings. With pymoo's
-  (`sbx_probability=0.5, sbx_distribution_index=15`) puggles scores 0.702 as well.
+**Quality:** NSGA-II scores the same in every library. For three or more objectives use NSGA-III:
+NSGA-II ranks by crowding distance, which spreads solutions poorly as objectives grow. pymoo's
+NSGA-III is slightly better than puggles' (medians over 31 seeds: hypervolume 0.744 against 0.742,
+IGD 0.002 against 0.004). puggles normalizes objectives with a simplified method (see the note in
+[`nsga3.rs`](../src/nsga3.rs)), which may be the remaining difference; that is untested.
+
+*Corrections:* an earlier version of this section compared puggles' NSGA-III only with other
+libraries' NSGA-II and wrongly said it wins outright. Before 0.4.0 puggles also scored lower here
+(NSGA-II 0.660, NSGA-III 0.729) because its default crossover changed every gene.
 
 ---
 
@@ -422,8 +424,8 @@ puggles is both the fastest and by far the leanest — native is **~8× faster t
 faster than the pure-Python libraries, at ~5–9× less memory** (after the §5 sort optimization, the
 pop=200 portfolio dropped from ~47 to ~27 ms); even called from Python with a Python objective it
 stays ~3× ahead of pymoo. Python footprints are dominated by the interpreter + numpy baseline. On
-three-plus objectives NSGA-III (`puggles.NSGAIII`) beats every NSGA-II here, but pymoo's NSGA-III
-finds a better front (§4). (Full-pipeline RSS scales with dataset size, but that is the loaded
+three-plus objectives NSGA-III (`puggles.NSGAIII`) beats every NSGA-II here, and pymoo's NSGA-III
+finds a slightly better front (§4). (Full-pipeline RSS scales with dataset size, but that is the loaded
 DataFrame, not the optimizer — see §3a/§3b.)
 
 **Scope note — this is a multi-objective story.** All of the above compares puggles against other

@@ -296,7 +296,7 @@ ga.run(30_000);
 
 | Type | Applies to | Constructor |
 |---|---|---|
-| `SimulatedBinaryCrossover` | Real | `::new(probability, distribution_index)` — default for Real |
+| `SimulatedBinaryCrossover` | Real | `::new(probability, distribution_index)` — **default for Real** at 0.5 per gene, eta=15 |
 | `DifferentialEvolutionCrossover` | Real | `::new(probability, scaling_factor)` |
 | `BlendCrossover` | Real | `{ probability, alpha }` |
 | `UnimodalDistributionCrossover` | Real | `{ probability, distribution_index, nparents, zeta, eta }` |

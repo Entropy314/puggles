@@ -7,7 +7,23 @@ them in step.
 ## 0.4.0 — unreleased
 
 The large-data and GPU paths below were described in the repository as part of 0.3.0, but that
-release was published before they were written. Includes every fix in 0.3.1.
+release was published before they were written.
+
+**Bug fixed from earlier versions:** in 0.1.0 to 0.3.0 the default mutation could only decrease a
+value, so every search with real or integer variables was biased toward the lower bounds. That and
+the other fixes in 0.3.1 (below) are included here. Rerun anything whose optimum may not sit at the
+lower bounds.
+
+### Changed defaults
+
+- **SBX crossover** now crosses each gene with probability 0.5 and distribution index 15, as pymoo
+  does. It used to cross every gene, with index 20. Over 31 seeds this is significantly better on
+  ZDT1-4 and 6 and on DTLZ1, 2, 4 and 7, and about the same on Rastrigin and Rosenbrock. On
+  3-objective DTLZ2 the hypervolume goes from 0.660 to 0.702 with NSGA-II (pymoo: 0.702) and from
+  0.729 to 0.742 with NSGA-III (pymoo: 0.744).
+- Seeded runs with real variables give different results from 0.3.1. To get the old behaviour, use
+  `CrossoverConfig(sbx_probability=1.0, sbx_distribution_index=20.0)`, or in Rust
+  `SimulatedBinaryCrossover::new(Some(1.0), Some(20.0))`.
 
 ### GPU from `pip install`
 

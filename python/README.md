@@ -46,14 +46,18 @@ to the same quality, so the difference is pure algorithm overhead.
 
 | library | ms / run | IGD |
 | --- | --- | --- |
-| **puggles** | **31.8** | 0.0050 |
+| **puggles** | **31.8** | 0.0045 |
 | pymoo | 215.4 | 0.0045 |
 | DEAP | 843.4 | 0.0048 |
 | platypus | 1062.1 | 0.0108 |
 
 For 3 or more objectives use `NSGAIII`. On DTLZ2 with 3 objectives (20,000 evaluations, median of
-31 seeds) it reaches a hypervolume of 0.729, against 0.702 for pymoo's NSGA-II and 0.744 for
-pymoo's NSGA-III. The exact maximum is 0.807.
+31 seeds) it reaches a hypervolume of 0.742, against 0.702 for pymoo's NSGA-II and 0.744 for
+pymoo's NSGA-III, in about a sixth of the time. The exact maximum is 0.807.
+
+> **Upgrading from 0.1.0–0.3.0:** the default mutation in those releases could only *decrease* a
+> value, which biased every search with real or integer variables toward the lower bounds. This is
+> fixed since 0.3.1. Rerun anything whose optimum may not sit at the lower bounds.
 
 ## Features
 

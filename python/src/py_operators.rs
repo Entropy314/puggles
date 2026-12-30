@@ -6,6 +6,8 @@ use pyo3::prelude::*;
 /// Available real crossovers: "sbx" (default), "de", "blend", "pcx", "undx"
 /// Available integer/binary crossovers: "uniform" (default), "arithmetic"
 /// `uniform_probability` is the per-gene swap probability (default 0.5).
+/// `sbx_probability` is the per-gene crossover probability of "sbx" (default 0.5), and also of
+/// "blend" and "undx" (default 1.0).
 #[pyclass(name = "CrossoverConfig", skip_from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyCrossoverConfig {
@@ -36,8 +38,8 @@ impl PyCrossoverConfig {
         real_crossover = "sbx",
         integer_crossover = "uniform",
         binary_crossover = "uniform",
-        sbx_probability = 1.0,
-        sbx_distribution_index = 20.0,
+        sbx_probability = None,
+        sbx_distribution_index = None,
         de_probability = 0.9,
         de_scaling_factor = 0.8,
         blend_alpha = 0.5,
@@ -47,19 +49,20 @@ impl PyCrossoverConfig {
         real_crossover: &str,
         integer_crossover: &str,
         binary_crossover: &str,
-        sbx_probability: f64,
-        sbx_distribution_index: f64,
+        sbx_probability: Option<f64>,
+        sbx_distribution_index: Option<f64>,
         de_probability: f64,
         de_scaling_factor: f64,
         blend_alpha: f64,
         uniform_probability: Option<f64>,
     ) -> Self {
+        let (probability, index) = if matches!(real_crossover, "blend" | "undx") { (1.0, 20.0) } else { (0.5, 15.0) };
         PyCrossoverConfig {
             real_crossover: real_crossover.to_string(),
             integer_crossover: integer_crossover.to_string(),
             binary_crossover: binary_crossover.to_string(),
-            sbx_probability,
-            sbx_distribution_index,
+            sbx_probability: sbx_probability.unwrap_or(probability),
+            sbx_distribution_index: sbx_distribution_index.unwrap_or(index),
             de_probability,
             de_scaling_factor,
             blend_alpha,

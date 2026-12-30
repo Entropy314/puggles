@@ -10,15 +10,17 @@ pub trait Crossover {
 
 /// Simulated Binary Crossover (SBX) operator
 pub struct SimulatedBinaryCrossover {
+    /// Probability that each gene is crossed; the others are copied from the parents.
     pub probability: f64,
     pub distribution_index: f64,
 }
 
 impl SimulatedBinaryCrossover {
+    /// Defaults: each gene is crossed with probability 0.5, distribution index 15 (as in pymoo).
     pub fn new(probability: Option<f64>, distribution_index: Option<f64>) -> Self {
         Self {
-            probability: probability.unwrap_or(1.0),
-            distribution_index: distribution_index.unwrap_or(20.0),
+            probability: probability.unwrap_or(0.5),
+            distribution_index: distribution_index.unwrap_or(15.0),
         }
     }
 

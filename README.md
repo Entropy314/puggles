@@ -5,6 +5,8 @@ A multi-objective evolutionary optimization library written in Rust. Implements 
 > **Python:** `pip install puggles` ([PyPI](https://pypi.org/project/puggles/), source in `python/`). The live dashboard is an optional add-on: `pip install "puggles[dashboard]"` (source in `python-dashboard/`).
 >
 > **Full documentation:** see [GUIDE.md](GUIDE.md) for walkthroughs, the complete API, and configuration reference. Release notes: [CHANGELOG.md](CHANGELOG.md).
+>
+> **Upgrading from 0.1.0–0.3.0:** the default mutation in those releases could only *decrease* a value, which biased every search with real or integer variables toward the lower bounds. This is fixed since 0.3.1; rerun anything whose optimum may not sit at the lower bounds.
 
 ---
 
