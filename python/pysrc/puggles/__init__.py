@@ -1,4 +1,4 @@
-"""Fast multi-objective evolutionary optimization (NSGA-II / NSGA-III) with a Rust core.
+"""Fast evolutionary optimization (NSGA-II, NSGA-III and CMA-ES) with a Rust core.
 
 The live dashboard is an optional add-on (``pip install "puggles[dashboard]"``); once it's
 installed, ``puggles.Dashboard``, ``puggles.show``, ``puggles.load`` and
@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from ._puggles import *  # noqa: F401,F403  (the native extension: Problem, NSGAII, NSGAIII, ...)
 from ._puggles import __version__  # noqa: F401
+from ._pymoo import from_pymoo  # noqa: F401
 
 if TYPE_CHECKING:  # for editors and type checkers; at runtime these load on first use
     from puggles_dashboard import Dashboard, load, reference_front, show  # noqa: F401

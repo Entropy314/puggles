@@ -1,9 +1,11 @@
-//! What `NSGAII` and `NSGAIII` share: running with or without the GIL, callbacks and dashboards,
-//! and ask/tell.
+//! What the optimizers share: running with or without the GIL, callbacks and dashboards, ask/tell,
+//! starting solutions and `front()`.
 
-use numpy::{PyArray2, PyReadonlyArray2};
+use numpy::ndarray::Array2;
+use numpy::{IntoPyArray, PyArray2, PyReadonlyArray2};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use puggles::cma_es::CmaEs;
 use puggles::core::{ConfigError, Problem, Solution};
 use puggles::genetic_algorithms_v2::{ExecutionMode, NSGAII};
 use puggles::nsga3::NSGAIII;
@@ -67,7 +69,7 @@ pub(crate) fn parse_mode(name: &str) -> PyResult<ExecutionMode> {
     }
 }
 
-/// The parts of the two optimizers the bindings use.
+/// The parts of the optimizers the bindings use.
 pub(crate) trait Optimizer: Send {
     fn run(&mut self, max_nfe: usize);
     fn run_with(&mut self, max_nfe: usize, on_generation: &mut dyn FnMut(&mut Self) -> bool);
@@ -81,7 +83,7 @@ pub(crate) trait Optimizer: Send {
 }
 
 macro_rules! optimizer {
-    ($ga:ty, |$self:ident, $dash:ident, $gpu:ident| $record:expr) => {
+    ($ga:ty, |$self:ident, $dash:ident, $gpu:ident| $population:expr, $record:expr) => {
         impl Optimizer for $ga {
             fn run(&mut self, max_nfe: usize) {
                 <$ga>::run(self, max_nfe)
@@ -92,8 +94,8 @@ macro_rules! optimizer {
             fn archive(&self) -> &[Solution] {
                 self.get_archive()
             }
-            fn population(&self) -> &[Solution] {
-                &self.population
+            fn population(&$self) -> &[Solution] {
+                $population
             }
             fn nfe(&self) -> usize {
                 self.get_nfe()
@@ -110,8 +112,9 @@ macro_rules! optimizer {
         }
     };
 }
-optimizer!(NSGAII, |self, dash, gpu| dash.record(&gpu_snapshot(Snapshot::of_nsgaii(self), gpu)));
-optimizer!(NSGAIII, |self, dash, gpu| {
+optimizer!(NSGAII, |self, dash, gpu| &self.population, dash.record(&gpu_snapshot(Snapshot::of_nsgaii(self), gpu)));
+optimizer!(CmaEs, |self, dash, gpu| self.population(), dash.record(&gpu_snapshot(Snapshot::of_cmaes(self), gpu)));
+optimizer!(NSGAIII, |self, dash, gpu| &self.population, {
     dash.apply_focus(self); // goals from the page steer NSGA-III
     dash.record(&gpu_snapshot(Snapshot::of_nsga3(self), gpu))
 });
@@ -200,9 +203,60 @@ pub(crate) fn tell<G: Optimizer>(ga: &mut G, outputs: &Bound<'_, PyAny>, width: 
     } else {
         array
     };
-    let array: PyReadonlyArray2<'_, f64> = array
-        .extract()
-        .map_err(|_| PyValueError::new_err("tell() needs a 2-D array: one row per solution that ask() returned"))?;
-    ga.tell(array.as_array().rows().into_iter().map(|r| r.to_vec()).collect())
-        .map_err(|e| PyValueError::new_err(e.to_string()))
+    let rows = rows(&array, "tell() needs a 2-D array: one row per solution that ask() returned")?;
+    ga.tell(rows).map_err(config_error)
+}
+
+pub(crate) fn config_error(e: ConfigError) -> PyErr {
+    PyValueError::new_err(e.to_string())
+}
+
+fn rows(array: &Bound<'_, PyAny>, expected: &'static str) -> PyResult<Vec<Vec<f64>>> {
+    let array: PyReadonlyArray2<'_, f64> = array.extract().map_err(|_| PyValueError::new_err(expected))?;
+    Ok(array.as_array().rows().into_iter().map(|r| r.to_vec()).collect())
+}
+
+/// An optimizer's `initial=` argument: anything NumPy reads as a 2-D array.
+pub(crate) fn initial_solutions(initial: Option<Bound<'_, PyAny>>) -> PyResult<Vec<Vec<f64>>> {
+    let Some(initial) = initial else { return Ok(Vec::new()) };
+    let array = initial.py().import("numpy")?.call_method1("asarray", (&initial, "float64"))?;
+    rows(&array, "initial needs a 2-D array: one row per solution")
+}
+
+/// The Pareto front as arrays, one row per solution.
+#[pyclass(name = "Front", frozen, get_all)]
+#[allow(non_snake_case)] // the names pymoo uses
+pub struct PyFront {
+    /// Variables.
+    X: Py<PyArray2<f64>>,
+    /// Objectives, as the objective function returned them.
+    F: Py<PyArray2<f64>>,
+    /// The constraint values the objective function returned.
+    G: Py<PyArray2<f64>>,
+}
+
+#[pymethods]
+impl PyFront {
+    fn __len__(&self, py: Python<'_>) -> PyResult<usize> {
+        self.X.bind(py).len()
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        Ok(format!("Front({} solutions; arrays X, F and G)", self.__len__(py)?))
+    }
+}
+
+/// `front()`: the archive as arrays. Without solutions they have no rows but the right width.
+pub(crate) fn front(py: Python<'_>, problem: &Problem, archive: &[Solution]) -> PyResult<PyFront> {
+    py.import("numpy")?; // an ImportError instead of a panic
+    let array = |width: usize, row: fn(&Solution) -> &[f64]| {
+        let flat: Vec<f64> = archive.iter().flat_map(row).copied().collect();
+        let array = Array2::from_shape_vec((archive.len(), width), flat).expect("solutions have equal length");
+        array.into_pyarray(py).unbind()
+    };
+    Ok(PyFront {
+        X: array(problem.solution_length, |s| &s.solution),
+        F: array(problem.number_of_objectives, |s| &s.objective_fitness_values),
+        G: array(problem.number_of_constraints, |s| &s.returned_constraints),
+    })
 }

@@ -200,6 +200,44 @@ pub(crate) fn evaluate_routed(
     }
 }
 
+/// What [`evaluate_routed`] does with these settings: behind every optimizer's `execution_info`.
+pub(crate) fn describe_execution(
+    problem: &Problem,
+    requested: ExecutionMode,
+    device: Option<&dyn crate::core::BatchEvaluator>,
+    auto: &std::sync::OnceLock<(ExecutionMode, String)>,
+) -> ExecutionInfo {
+    let auto_note = (requested == ExecutionMode::Auto).then(|| {
+        auto.get().map_or("auto: resolves on the first evaluation".to_string(), |(_, note)| note.clone())
+    });
+    if matches!(problem.eval_fn, EvalFn::Batch(_)) {
+        let note = "batch objective: called once per generation on the calling thread".to_string();
+        return ExecutionInfo::cpu(requested, ExecutionMode::Sequential, auto_note.or(Some(note)));
+    }
+    let chosen = match requested {
+        ExecutionMode::Auto => auto.get().map_or(ExecutionMode::Sequential, |(m, _)| *m),
+        m => m,
+    };
+    match (chosen, device) {
+        (ExecutionMode::GPU, Some(gpu)) => ExecutionInfo {
+            requested,
+            effective: ExecutionMode::GPU,
+            cpu_threads: None,
+            device: Some(gpu.device_description()),
+            note: auto_note,
+        },
+        (ExecutionMode::GPU, None) => {
+            let note = if cfg!(feature = "gpu") {
+                "GPU requested but no GpuEvaluator attached; evaluating on CPU threads"
+            } else {
+                "GPU requested but puggles was built without the `gpu` feature; evaluating on CPU threads"
+            };
+            ExecutionInfo::cpu(requested, ExecutionMode::MultiThreaded, auto_note.or(Some(note.to_string())))
+        }
+        (mode, _) => ExecutionInfo::cpu(requested, mode, auto_note),
+    }
+}
+
 /// Population evaluation shared by NSGA-II and NSGA-III.
 ///
 /// Routes to the batch objective, the GPU, or per-solution evaluation (sequential or Rayon),
@@ -549,55 +587,13 @@ impl NSGAII {
     /// - `GPU` downgrades to `MultiThreaded` unless built with `--features gpu`
     ///   *and* a `GpuEvaluator` is attached via `with_gpu_evaluator()`.
     pub fn effective_mode(&self) -> ExecutionMode {
-        if matches!(self.problem.eval_fn, EvalFn::Batch(_)) {
-            return ExecutionMode::Sequential;
-        }
-        let requested = match self.execution_mode {
-            ExecutionMode::Auto => self.auto_mode.get().map_or(ExecutionMode::Sequential, |(m, _)| *m),
-            m => m,
-        };
-        if requested == ExecutionMode::GPU {
-            let gpu_ready = self.device_evaluator().is_some();
-            return if gpu_ready { ExecutionMode::GPU } else { ExecutionMode::MultiThreaded };
-        }
-        requested
-    }
-
-    /// What `Auto` chose and why, or that it hasn't run yet; `None` for an explicit mode.
-    fn auto_note(&self) -> Option<String> {
-        (self.execution_mode == ExecutionMode::Auto).then(|| {
-            self.auto_mode
-                .get()
-                .map_or("auto: resolves on the first evaluation".to_string(), |(_, note)| note.clone())
-        })
+        self.execution_info().effective
     }
 
     /// [`effective_mode`](Self::effective_mode) plus the details: CPU threads, the GPU adapter,
     /// and the reason for any fallback.
     pub fn execution_info(&self) -> ExecutionInfo {
-        let effective = self.effective_mode();
-        if effective == ExecutionMode::GPU {
-            let gpu = self.device_evaluator().expect("effective GPU implies an evaluator");
-            return ExecutionInfo {
-                requested: self.execution_mode,
-                effective,
-                cpu_threads: None,
-                device: Some(gpu.device_description()),
-                note: self.auto_note(),
-            };
-        }
-        let note = if matches!(self.problem.eval_fn, EvalFn::Batch(_)) {
-            Some("batch objective: called once per generation on the calling thread".to_string())
-        } else if self.execution_mode == ExecutionMode::GPU {
-            Some(if cfg!(feature = "gpu") {
-                "GPU requested but no GpuEvaluator attached; evaluating on CPU threads".to_string()
-            } else {
-                "GPU requested but puggles was built without the `gpu` feature; evaluating on CPU threads".to_string()
-            })
-        } else {
-            None
-        };
-        ExecutionInfo::cpu(self.execution_mode, effective, self.auto_note().or(note))
+        describe_execution(&self.problem, self.execution_mode, self.device_evaluator(), &self.auto_mode)
     }
 
     /// Solutions evaluated on the GPU so far, when a GPU evaluator is attached.
@@ -681,7 +677,8 @@ impl NSGAII {
         }
 
         // Dominance first, then crowding, as in pymoo. The NSGA-II paper compares front ranks
-        // instead; that gave worse fronts on portfolios and, over 40 test problems, no better ones.
+        // instead: clearly worse on portfolios, better by at most 0.002 of hypervolume on 2 of 40
+        // test problems (31 seeds each).
         let (population, dominance, crowding) = (&self.population, &self.dominance, &self.crowding_distances);
         let parent_indices = self.selector.select_indices(self.population_size, population.len(), |a, b| {
             match dominance.compare_solutions(&population[a], &population[b]) {

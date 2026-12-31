@@ -14,7 +14,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::py_operators::{PyCrossoverConfig, PyMutationConfig};
 use crate::py_problem::reraise;
-use crate::py_run::{ask, extract_store, parse_mode, run, solutions, tell, StoreData};
+use crate::py_run::{
+    ask, config_error, extract_store, front, initial_solutions, parse_mode, run, solutions, tell, PyFront, StoreData,
+};
 use crate::py_solution::PySolution;
 
 // ---------------------------------------------------------------------------
@@ -31,6 +33,7 @@ pub struct PyNSGAII {
     mutation_config: Option<Py<PyMutationConfig>>,
     num_threads: Option<usize>,
     seed: Option<u64>,
+    initial: Vec<Vec<f64>>,
     /// The optimizer of the last `run()`, or the one `ask()` and `tell()` are driving. The mutex
     /// is only there because a pyclass must be `Sync`; it is never contended.
     ga: Option<Mutex<NSGAII>>,
@@ -40,11 +43,12 @@ pub struct PyNSGAII {
 
 impl PyNSGAII {
     /// A fresh optimizer, resumed from the pending checkpoint if there is one.
-    fn build(&self, py: Python<'_>, store: &StoreData) -> NSGAII {
+    fn build(&self, py: Python<'_>, store: &StoreData) -> PyResult<NSGAII> {
         let mut ga = NSGAII::new(Arc::clone(&store.problem), self.population_size, store.mode(self.execution_mode));
         if let Some(seed) = self.seed {
             ga = ga.with_seed(seed);
         }
+        ga = ga.with_initial_solutions(self.initial.clone()).map_err(config_error)?;
         if let Some(cfg) = &self.crossover_config {
             ga.crossover_manager = build_crossover_manager(&cfg.borrow(py));
         }
@@ -54,13 +58,21 @@ impl PyNSGAII {
         if let Some(state) = &self.pending_state {
             ga.load_state(state.clone());
         }
-        ga
+        Ok(ga)
     }
 
     /// Keep `ga` as the current optimizer. Its checkpoint, if it had one, is now used up.
     fn keep(&mut self, ga: NSGAII) {
         self.ga = Some(Mutex::new(ga));
         self.pending_state = None;
+    }
+
+    /// Report a mistake in `initial` from the constructor instead of from the first run.
+    fn check_initial(&self, py: Python<'_>) -> PyResult<()> {
+        if !self.initial.is_empty() {
+            self.build(py, &extract_store(py, &self.problem)?)?;
+        }
+        Ok(())
     }
 
     fn current(&self) -> Option<MutexGuard<'_, NSGAII>> {
@@ -70,7 +82,7 @@ impl PyNSGAII {
     /// The optimizer that `ask()` and `tell()` drive, created on first use.
     fn live(&mut self, py: Python<'_>) -> PyResult<&mut NSGAII> {
         if self.ga.is_none() || self.pending_state.is_some() {
-            let ga = self.build(py, &extract_store(py, &self.problem)?);
+            let ga = self.build(py, &extract_store(py, &self.problem)?)?;
             self.keep(ga);
         }
         Ok(self.ga.as_mut().expect("just created").get_mut().unwrap_or_else(|e| e.into_inner()))
@@ -96,6 +108,9 @@ impl PyNSGAII {
     ///           `None` draws fresh entropy, so runs differ. Note that `multithreaded`
     ///           mode is not deterministic even with a seed, because Rayon interleaves
     ///           evaluations non-deterministically — pair `seed` with "sequential".
+    ///     initial: Optional solutions to start from, one row each, such as the front of an earlier
+    ///              run. The rest of the starting population is random. Raises ValueError if there
+    ///              are too many, or if one isn't valid for the problem.
     #[new]
     #[pyo3(signature = (
         problem,
@@ -105,8 +120,10 @@ impl PyNSGAII {
         mutation_config = None,
         num_threads = None,
         seed = None,
+        initial = None,
     ))]
     fn new(
+        py: Python<'_>,
         problem: Py<PyAny>,
         population_size: usize,
         execution_mode: &str,
@@ -114,8 +131,9 @@ impl PyNSGAII {
         mutation_config: Option<Py<PyMutationConfig>>,
         num_threads: Option<usize>,
         seed: Option<u64>,
+        initial: Option<Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
-        Ok(PyNSGAII {
+        let ga = PyNSGAII {
             problem,
             population_size,
             execution_mode: parse_mode(execution_mode)?,
@@ -123,9 +141,12 @@ impl PyNSGAII {
             mutation_config,
             num_threads,
             seed,
+            initial: initial_solutions(initial)?,
             ga: None,
             pending_state: None,
-        })
+        };
+        ga.check_initial(py)?;
+        Ok(ga)
     }
 
     /// Run the algorithm for up to `max_nfe` function evaluations.
@@ -146,7 +167,7 @@ impl PyNSGAII {
         }
 
         let store = extract_store(py, &self.problem)?;
-        let mut ga = self.build(py, &store);
+        let mut ga = self.build(py, &store)?;
         run(py, &mut ga, &store, max_nfe, callback)?;
         self.keep(ga);
         Ok(())
@@ -190,6 +211,14 @@ impl PyNSGAII {
     /// The Pareto-optimal archive, from the last `run()` or `tell()`.
     fn get_archive(&self) -> Vec<PySolution> {
         self.current().map_or(Vec::new(), |ga| solutions(ga.get_archive()))
+    }
+
+    /// The Pareto-optimal archive as NumPy arrays: `front().X` holds the variables, `.F` the
+    /// objectives and `.G` the returned constraint values, one row per solution.
+    fn front(&self, py: Python<'_>) -> PyResult<PyFront> {
+        let store = extract_store(py, &self.problem)?;
+        let ga = self.current();
+        front(py, &store.problem, ga.as_ref().map_or(&[], |ga| ga.get_archive()))
     }
 
     /// The population, from the last `run()` or `tell()`.
@@ -264,7 +293,7 @@ impl PyNSGAII {
     ) -> PyResult<usize> {
         let store = extract_store(py, &self.problem)?;
         check_reference(&store, &reference)?;
-        let mut ga = self.build(py, &store);
+        let mut ga = self.build(py, &store)?;
         let mut converge =
             || reraise(|| ga.run_until_hv_converged(max_nfe, patience, epsilon, &reference));
         let generations = if store.needs_gil { converge()? } else { py.detach(converge)? };

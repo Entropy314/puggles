@@ -11,6 +11,7 @@
 //! [`Dashboard`](crate::plot::Dashboard).
 
 use crate::core::Solution;
+use crate::cma_es::CmaEs;
 use crate::genetic_algorithms_v2::{ExecutionInfo, ExecutionMode, GenerationTimes, NSGAII};
 use crate::nsga3::NSGAIII;
 use std::ffi::{c_void, CStr};
@@ -187,6 +188,18 @@ impl<'a> Snapshot<'a> {
             execution: Some(ga.execution_info()),
             gpu_evaluations: ga.gpu_evaluations(),
             times: Some(ga.last_generation_times()),
+        }
+    }
+
+    pub fn of_cmaes(es: &'a CmaEs) -> Self {
+        Snapshot {
+            archive: es.get_archive(),
+            population: es.population(),
+            nfe: es.get_nfe(),
+            algorithm: "CMAES",
+            execution: Some(es.execution_info()),
+            gpu_evaluations: es.gpu_evaluations(),
+            times: Some(es.last_generation_times()),
         }
     }
 }

@@ -426,7 +426,7 @@ impl NewGenomes {
     /// a small discrete problem can run out of new genomes.
     pub(crate) fn new(population: &[Solution], children: usize) -> Self {
         let mut seen = std::collections::HashSet::with_capacity(population.len() + children);
-        seen.extend(population.iter().map(|s| Self::hash(s)));
+        seen.extend(population.iter().map(Self::hash));
         NewGenomes { seen, patience: 10 * children }
     }
 

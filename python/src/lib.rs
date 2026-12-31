@@ -1,6 +1,7 @@
 use pyo3::prelude::*;
 
 mod py_benchmarks;
+mod py_cma_es;
 mod py_islands;
 mod py_metrics;
 #[cfg(feature = "gpu")]
@@ -29,6 +30,8 @@ fn _puggles(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<py_solution::PySolution>()?;
     m.add_class::<py_nsgaii::PyNSGAII>()?;
     m.add_class::<py_nsga3::PyNSGAIII>()?;
+    m.add_class::<py_cma_es::PyCMAES>()?;
+    m.add_class::<py_run::PyFront>()?;
     #[cfg(feature = "gpu")]
     m.add_class::<py_gpu::PyGpuProblem>()?;
 

@@ -570,3 +570,121 @@ def test_scan_problem_on_the_gpu_matches_the_cpu():
     for s in ga.get_archive():
         r = data @ (np.array(s.variables) / sum(s.variables))
         assert s.objectives == pytest.approx([-r.mean(), r.var()], abs=1e-7)
+
+
+# -- starting solutions, fronts as arrays, CMA-ES and pymoo problems --------------------------
+
+@pytest.mark.parametrize("algorithm", [pg.NSGAII, pg.NSGAIII, pg.CMAES])
+def test_initial_solutions_and_front_arrays(algorithm):
+    np = pytest.importorskip("numpy")
+    m = 1 if algorithm is pg.CMAES else 2
+    f = lambda x: zdt1(x)[-m:] + [constraint(x)]  # noqa: E731
+    problem = pg.Problem(6, m, REALS, f, number_of_constraints=1)
+    ga = algorithm(problem, population_size=24, seed=4)
+    empty = ga.front()
+    assert (empty.X.shape, empty.F.shape, empty.G.shape, len(empty)) == ((0, 6), (0, m), (0, 1), 0)
+    ga.run(1_000)
+    got, archive = ga.front(), ga.get_archive()
+    assert len(got) == len(archive) > 0 and got.X.dtype == np.float64
+    assert got.X.tolist() == [s.variables for s in archive]
+    assert got.F.tolist() == [s.objectives for s in archive]
+    assert got.G.tolist() == [s.returned_constraints for s in archive]
+
+    given = got.X[:5]
+    again = algorithm(problem, population_size=24, seed=4, initial=given)
+    assert (again.ask()[: len(given)] == given).all()
+    again.run(1_000)  # starts over, from the same solutions
+    assert again.front().F.min(axis=0)[0] <= got.F[:5].min(axis=0)[0]
+    assert algorithm(problem, seed=1, initial=given.tolist()).ask()[0].tolist() == given[0].tolist()
+
+    for wrong in (given[:, :5], given + 5.0, given[0], given * np.nan):
+        with pytest.raises(ValueError):
+            algorithm(problem, population_size=24, initial=wrong)
+    if algorithm is not pg.CMAES:
+        with pytest.raises(ValueError, match="24"):
+            algorithm(problem, population_size=24, initial=np.zeros((25, 6)))
+
+
+def test_cma_es():
+    np = pytest.importorskip("numpy")
+
+    def rosenbrock(X):
+        return (100 * (X[:, 1:] - X[:, :-1] ** 2) ** 2 + (1 - X[:, :-1]) ** 2).sum(axis=1, keepdims=True)
+
+    problem = pg.Problem(6, 1, [pg.Real(-2.0, 2.0)] * 6, batch_objective_function=rosenbrock, batch_numpy=True)
+    es = pg.CMAES(problem, seed=1)
+    seen = []
+    es.run(10_000, callback=lambda archive, population, nfe: seen.append((len(archive), nfe)))
+    assert es.nfe == 10_000 and es.front().F[0, 0] < 1e-10
+    np.testing.assert_allclose(es.front().X[0], 1.0, atol=1e-4)
+    assert all(n == 1 for n, _ in seen) and [nfe for _, nfe in seen] == sorted({nfe for _, nfe in seen})
+
+    told = pg.CMAES(problem, seed=1)
+    while told.nfe < 10_000:
+        told.tell(rosenbrock(told.ask(10_000 - told.nfe)))
+    assert (told.front().X == es.front().X).all() and told.restarts == es.restarts
+
+    es.run(10_000, callback=lambda *_: False)
+    assert es.nfe < 20  # one generation
+
+    with pytest.raises(ValueError, match="NSGA-II"):
+        pg.CMAES(pg.Problem(2, 2, [pg.Real(0.0, 1.0)] * 2, zdt1))
+    with pytest.raises(ValueError, match="NSGA-II"):
+        pg.CMAES(pg.Problem(2, 1, [pg.Integer(0, 3)] * 2, sum))
+    for wrong in ({"sigma": 0.0}, {"sigma": float("nan")}, {"population_size": 2}, {"execution_mode": "quantum"}):
+        with pytest.raises(ValueError):
+            pg.CMAES(problem, **wrong)
+
+
+def test_from_pymoo():
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("pymoo")
+    from pymoo.core.problem import ElementwiseProblem, Problem
+    from pymoo.core.variable import Real
+    from pymoo.problems import get_problem
+
+    class Knapsack(ElementwiseProblem):  # integers
+        def __init__(self, **kw):
+            super().__init__(n_var=4, n_obj=2, n_ieq_constr=1, xl=[0, 0, 1, 1], xu=5, vtype=int, **kw)
+
+        def _evaluate(self, x, out, *args, **kwargs):
+            assert x.dtype.kind == "i"
+            out["F"], out["G"] = [-(x @ [3, 5, 2, 7]), x.sum()], [x @ [2, 3, 1, 4] - 20]
+
+    class Picks(Problem):  # bits
+        def __init__(self, **kw):
+            super().__init__(n_var=8, n_obj=1, vtype=bool, **kw)
+
+        def _evaluate(self, X, out, *args, **kwargs):
+            assert X.dtype.kind == "b"
+            out["F"] = (~X).sum(axis=1)
+
+    for theirs in (get_problem("zdt1", n_var=8), get_problem("bnh"), get_problem("tnk"), Knapsack()):
+        ours = pg.from_pymoo(theirs)
+        assert (ours.solution_length, ours.number_of_objectives) == (theirs.n_var, theirs.n_obj)
+        ga = pg.NSGAII(ours, population_size=40, seed=1)
+        ga.run(2_000)
+        got = ga.front()
+        assert len(got) > 5 and (got.X >= theirs.xl).all() and (got.X <= theirs.xu).all()
+        F, G = theirs.evaluate(got.X.astype(theirs.vtype or float), return_values_of=["F", "G"])
+        assert (got.F == F).all() and got.G.shape == G.shape and (got.G == G).all() and (G <= 0).all()
+
+    ga = pg.NSGAII(pg.from_pymoo(Picks()), population_size=20, seed=1)
+    ga.run(1_000)
+    assert ga.front().F.tolist() == [[0.0]]
+    tour = pg.from_pymoo(get_problem("bnh"), permutation=True)
+    assert tour.permutation and tour.variable_types[0] == ("integer", 0.0, 1.0)
+
+    class Equal(Problem):
+        def __init__(self, **kw):
+            super().__init__(**{"n_var": 2, "n_obj": 1, **kw})
+
+    for wrong, says in (
+        ({"n_eq_constr": 1, "xl": 0, "xu": 1}, "equality"),
+        ({}, "bounds"),
+        ({"xl": -np.inf, "xu": np.inf}, "bounds"),
+        ({"xl": 0, "xu": 1, "vtype": object}, "vtype"),
+        ({"n_var": -1, "vars": {"a": Real(bounds=(0, 1))}}, "vars"),
+    ):
+        with pytest.raises(ValueError, match=says):
+            pg.from_pymoo(Equal(**wrong))

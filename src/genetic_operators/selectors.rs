@@ -64,8 +64,8 @@ mod tests {
 
     #[test]
     fn test_crowding_tournament_selector() {
-        let ranks = vec![0, 0, 1, 1, 2];
-        let crowding = vec![f64::INFINITY, 0.5, f64::INFINITY, 0.3, 0.1];
+        let ranks = [0, 0, 1, 1, 2];
+        let crowding = [f64::INFINITY, 0.5, f64::INFINITY, 0.3, 0.1];
 
         let mut selector = CrowdingTournamentSelector::new(2, Some(42));
         let selected = selector.select_indices(3, 5, |a, b| crowding_compare(ranks[a], crowding[a], ranks[b], crowding[b]));

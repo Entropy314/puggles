@@ -149,6 +149,16 @@ class ScanProblem:
 
 AnyProblem = Union[Problem, GpuProblem, ScanProblem]
 
+class Front:
+    """A Pareto front as float64 NumPy arrays, one row per solution."""
+    X: Any
+    """Variables."""
+    F: Any
+    """Objectives, as the objective function returned them."""
+    G: Any
+    """The ``number_of_constraints`` values the objective returned, feasible when <= 0."""
+    def __len__(self) -> int: ...
+
 class NSGAII:
     nfe: int
     problem: AnyProblem
@@ -161,7 +171,10 @@ class NSGAII:
         mutation_config: Optional["MutationConfig"] = None,
         num_threads: Optional[int] = None,
         seed: Optional[int] = None,
-    ) -> None: ...
+        initial: Optional[Any] = None,
+    ) -> None:
+        """``initial``: solutions to start from, one row each, e.g. ``earlier.front().X``; the rest
+        of the starting population is random."""
     def run(
         self,
         max_nfe: int,
@@ -173,6 +186,8 @@ class NSGAII:
     def tell(self, outputs: Any) -> None:
         """Report a ``(P, objectives + constraints)`` array for the solutions ``ask()`` returned."""
     def get_archive(self) -> List[Solution]: ...
+    def front(self) -> Front:
+        """The archive as NumPy arrays: ``front().X``, ``.F`` and ``.G``."""
     def get_population(self) -> List[Solution]: ...
     def archive_hypervolume(self, reference: Sequence[float]) -> float:
         """Hypervolume of the last run's archive against a nadir point (one value per objective).
@@ -220,7 +235,10 @@ class NSGAIII:
         seed: Optional[int] = None,
         crossover_config: Optional["CrossoverConfig"] = None,
         mutation_config: Optional["MutationConfig"] = None,
-    ) -> None: ...
+        initial: Optional[Any] = None,
+    ) -> None:
+        """``initial``: solutions to start from, one row each, e.g. ``earlier.front().X``; the rest
+        of the starting population is random."""
     def run(self, max_nfe: int, callback: Optional[GenerationCallback] = None) -> None:
         """Called as callback(archive, population, nfe) after each generation; return False to stop."""
     def ask(self, max_solutions: Optional[int] = None) -> Any:
@@ -228,6 +246,40 @@ class NSGAIII:
     def tell(self, outputs: Any) -> None:
         """Report a ``(P, objectives + constraints)`` array for the solutions ``ask()`` returned."""
     def get_archive(self) -> List[Solution]: ...
+    def front(self) -> Front:
+        """The archive as NumPy arrays: ``front().X``, ``.F`` and ``.G``."""
+    def get_population(self) -> List[Solution]: ...
+
+class CMAES:
+    """CMA-ES, for one objective over Real variables. On smooth problems it is far more precise
+    than a genetic algorithm. With many local optima, or with integer, binary or permutation
+    variables, use NSGAII, which also takes a single objective."""
+    nfe: int
+    restarts: int
+    """How often the search stalled and started again with a doubled population."""
+    problem: AnyProblem
+    def __init__(
+        self,
+        problem: AnyProblem,
+        sigma: float = 0.3,
+        population_size: Optional[int] = None,
+        seed: Optional[int] = None,
+        initial: Optional[Any] = None,
+        execution_mode: str = "sequential",
+    ) -> None:
+        """``sigma``: initial step size as a fraction of each variable's range. ``initial``:
+        solutions to evaluate first; the search starts at the best of them. Raises ValueError for
+        a problem it can't solve."""
+    def run(self, max_nfe: int, callback: Optional[GenerationCallback] = None) -> None:
+        """Called as callback(archive, population, nfe) after each generation; return False to stop."""
+    def ask(self, max_solutions: Optional[int] = None) -> Any:
+        """The next solutions to evaluate yourself, as a ``(P, n)`` float64 array."""
+    def tell(self, outputs: Any) -> None:
+        """Report a ``(P, 1 + constraints)`` array for the solutions ``ask()`` returned."""
+    def get_archive(self) -> List[Solution]:
+        """The best feasible solution so far, or an empty list if there is none."""
+    def front(self) -> Front:
+        """The best feasible solution as NumPy arrays: ``front().X``, ``.F`` and ``.G``."""
     def get_population(self) -> List[Solution]: ...
 
 class CrossoverConfig:

@@ -27,7 +27,10 @@
 
 use crate::core::{initial_population, BatchEvaluator, ConfigError, Problem, Solution};
 use crate::gatypes::SolutionDataTypes;
-use crate::genetic_algorithms_v2::{evaluate_routed, store_told, unevaluated_solutions, ExecutionMode, GenerationTimes};
+use crate::genetic_algorithms_v2::{
+    describe_execution, evaluate_routed, store_told, unevaluated_solutions, ExecutionInfo, ExecutionMode,
+    GenerationTimes,
+};
 use rand::rngs::SmallRng;
 use rand::{Rng, SeedableRng};
 use std::sync::{Arc, OnceLock};
@@ -75,7 +78,7 @@ fn cholesky(c: &[f64], n: usize) -> Option<Vec<f64>> {
             let rest = c[i * n + j] - dot;
             if i == j {
                 // Written so that NaN fails too.
-                if !(rest > 1e-14 * c[i * n + i]) {
+                if rest.is_nan() || rest <= 1e-14 * c[i * n + i] {
                     return None;
                 }
                 a[i * n + i] = rest.sqrt();
@@ -221,13 +224,13 @@ impl Distribution {
         let flat = self.best.len() > window && {
             let recent = self.best[self.best.len() - window..].iter();
             let (low, high) = recent.fold((low, high), |(l, h), &v| (l.min(v), h.max(v)));
-            // Written so that infinite and NaN values count as flat.
-            !(high - low > (1e-13 * low.abs()).max(1e-20 * self.first_spread))
+            let spread = high - low; // NaN when every value is infinite
+            spread.is_nan() || spread <= (1e-13 * low.abs()).max(1e-20 * self.first_spread)
         };
         let widest = (0..n).map(|i| self.covariance[i * n + i]).fold(0.0, f64::max).sqrt();
         let too_long = 100 + 150 * (n + 3) * (n + 3) / (population as f64).sqrt() as usize;
-        // Written so that a NaN sigma counts as collapsed.
-        flat || !(self.sigma * widest > 1e-13) || self.generations > too_long
+        let step = self.sigma * widest;
+        flat || step.is_nan() || step <= 1e-13 || self.generations > too_long
     }
 }
 
@@ -362,6 +365,16 @@ impl CmaEs {
     /// How often the search stalled and started again with a doubled population.
     pub fn restarts(&self) -> usize {
         self.restarts
+    }
+
+    /// Where evaluations run, and the reason for any fallback.
+    pub fn execution_info(&self) -> ExecutionInfo {
+        describe_execution(&self.problem, self.execution_mode, self.batch_evaluator.as_deref(), &self.auto_mode)
+    }
+
+    /// Solutions evaluated on the GPU so far, when a batch evaluator is attached.
+    pub fn gpu_evaluations(&self) -> Option<usize> {
+        self.batch_evaluator.as_ref().map(|gpu| gpu.evaluated_count())
     }
 
     /// Time spent in each phase of the most recent generation.

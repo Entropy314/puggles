@@ -12,10 +12,10 @@
 //! uses NSGA-II's rank and crowding tournament. Over 31 seeds on 21 test problems that was
 //! significantly better on four (DTLZ1, C1-DTLZ1, WFG1, WFG5) and worse on none.
 
-use crate::core::{check_initial, initial_population, ConfigError, EvalFn, NewGenomes, Problem, Solution};
+use crate::core::{check_initial, initial_population, ConfigError, NewGenomes, Problem, Solution};
 use crate::dominance::{crowding_distance, fast_non_dominated_sort, ParetoDominance};
 use crate::genetic_algorithms_v2::{
-    evaluate_routed, store_told, unevaluated_solutions, ExecutionInfo, ExecutionMode, GenerationTimes,
+    describe_execution, evaluate_routed, store_told, unevaluated_solutions, ExecutionInfo, ExecutionMode, GenerationTimes,
 };
 use crate::genetic_operators::crossover::CrossoverManager;
 use crate::genetic_operators::mutation::MutationManager;
@@ -256,57 +256,15 @@ impl NSGAIII {
         self.reference_points = self.base_reference_points.clone();
     }
 
-    /// Where evaluations run. NSGA-III has no GPU path: `GPU` runs on CPU threads.
+    /// Where evaluations run, and the reason for any fallback.
     pub fn execution_info(&self) -> ExecutionInfo {
-        let effective = self.effective_mode();
-        if effective == ExecutionMode::GPU {
-            let gpu = self.device_evaluator().expect("effective GPU implies an evaluator");
-            return ExecutionInfo {
-                requested: self.execution_mode,
-                effective,
-                cpu_threads: None,
-                device: Some(gpu.device_description()),
-                note: self.auto_note(),
-            };
-        }
-        let note = if matches!(self.problem.eval_fn, EvalFn::Batch(_)) {
-            Some("batch objective: called once per generation on the calling thread".to_string())
-        } else if self.execution_mode == ExecutionMode::GPU {
-            Some(if cfg!(feature = "gpu") {
-                "GPU requested but no GpuEvaluator attached; evaluating on CPU threads".to_string()
-            } else {
-                "GPU requested but puggles was built without the `gpu` feature; evaluating on CPU threads".to_string()
-            })
-        } else {
-            None
-        };
-        ExecutionInfo::cpu(self.execution_mode, effective, self.auto_note().or(note))
+        describe_execution(&self.problem, self.execution_mode, self.device_evaluator(), &self.auto_mode)
     }
 
     /// The path evaluation will actually take: a batch objective runs once per generation on
     /// the calling thread, and `GPU` needs an attached evaluator (see `NSGAII::effective_mode`).
     pub fn effective_mode(&self) -> ExecutionMode {
-        if matches!(self.problem.eval_fn, EvalFn::Batch(_)) {
-            return ExecutionMode::Sequential;
-        }
-        let requested = match self.execution_mode {
-            ExecutionMode::Auto => self.auto_mode.get().map_or(ExecutionMode::Sequential, |(m, _)| *m),
-            m => m,
-        };
-        if requested == ExecutionMode::GPU {
-            let gpu_ready = self.device_evaluator().is_some();
-            return if gpu_ready { ExecutionMode::GPU } else { ExecutionMode::MultiThreaded };
-        }
-        requested
-    }
-
-    /// What `Auto` chose and why, or that it hasn't run yet; `None` for an explicit mode.
-    fn auto_note(&self) -> Option<String> {
-        (self.execution_mode == ExecutionMode::Auto).then(|| {
-            self.auto_mode
-                .get()
-                .map_or("auto: resolves on the first evaluation".to_string(), |(_, note)| note.clone())
-        })
+        self.execution_info().effective
     }
 
     /// Solutions evaluated on the GPU so far, when a GPU evaluator is attached.
