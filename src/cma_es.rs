@@ -19,8 +19,9 @@
 //! assert!(es.get_archive()[0].objective_fitness_values[0] < 1e-10);
 //! ```
 //!
-//! The update is Hansen's (<https://arxiv.org/abs/1604.00772>), with a Cholesky factor of the
-//! covariance matrix in place of its eigenvectors, as in Krause, Arbonès and Igel (NeurIPS 2016).
+//! The update is Hansen's (<https://arxiv.org/abs/1604.00772>), including the negative weights for
+//! the worst solutions, with a Cholesky factor of the covariance matrix in place of its
+//! eigenvectors, as in Krause, Arbonès and Igel (NeurIPS 2016).
 //! When the search stalls it restarts elsewhere with twice the population (Auger and Hansen, 2005).
 //! Memory and time per solution grow with the square of the number of variables, and each
 //! generation adds a cubic step: comfortable for hundreds of variables, not for thousands.
@@ -92,7 +93,8 @@ fn cholesky(c: &[f64], n: usize) -> Option<Vec<f64>> {
 
 /// Constants that follow from the number of variables and the population size.
 struct Rates {
-    /// Weight of each of the best solutions, best first. The others don't count.
+    /// Weight of each solution, best first. The better half adds up to 1 and moves the mean; the
+    /// worse half is negative and only shrinks the covariance in its directions ("active" CMA-ES).
     weights: Vec<f64>,
     mu_eff: f64,
     c_sigma: f64,
@@ -106,14 +108,22 @@ struct Rates {
 
 impl Rates {
     fn new(n: usize, population: usize) -> Self {
-        let raw: Vec<f64> =
-            (1..=population / 2).map(|i| ((population as f64 + 1.0) / 2.0).ln() - (i as f64).ln()).collect();
-        let total: f64 = raw.iter().sum();
-        let weights: Vec<f64> = raw.iter().map(|w| w / total).collect();
-        let mu_eff = 1.0 / weights.iter().map(|w| w * w).sum::<f64>();
+        let raw = (1..=population).map(|i| ((population as f64 + 1.0) / 2.0).ln() - (i as f64).ln());
+        let mut weights: Vec<f64> = raw.collect();
+        let (good, bad) = weights.split_at_mut(population / 2);
+        let sums = |w: &[f64]| (w.iter().sum::<f64>().abs(), w.iter().map(|w| w * w).sum::<f64>());
+        let ((good_sum, good_squares), (bad_sum, bad_squares)) = (sums(good), sums(bad));
+        let mu_eff = good_sum * good_sum / good_squares;
         let n = n as f64;
         let c_sigma = (mu_eff + 2.0) / (n + mu_eff + 5.0);
         let c_1 = 2.0 / ((n + 1.3).powi(2) + mu_eff);
+        let c_mu = (1.0 - c_1).min(2.0 * (0.25 + mu_eff - 2.0 + 1.0 / mu_eff) / ((n + 2.0).powi(2) + mu_eff));
+        // The most the negative weights may add up to with the covariance still positive definite.
+        let bad_total = (1.0 + c_1 / c_mu)
+            .min(1.0 + 2.0 * (bad_sum * bad_sum / bad_squares) / (mu_eff + 2.0))
+            .min((1.0 - c_1 - c_mu) / (n * c_mu));
+        good.iter_mut().for_each(|w| *w /= good_sum);
+        bad.iter_mut().for_each(|w| *w *= bad_total / bad_sum);
         Rates {
             weights,
             mu_eff,
@@ -121,7 +131,7 @@ impl Rates {
             d_sigma: 1.0 + 2.0 * (((mu_eff - 1.0) / (n + 1.0)).sqrt() - 1.0).max(0.0) + c_sigma,
             c_c: (4.0 + mu_eff / n) / (n + 4.0 + 2.0 * mu_eff / n),
             c_1,
-            c_mu: (1.0 - c_1).min(2.0 * (mu_eff - 2.0 + 1.0 / mu_eff) / ((n + 2.0).powi(2) + mu_eff)),
+            c_mu,
             chi: n.sqrt() * (1.0 - 1.0 / (4.0 * n) + 1.0 / (21.0 * n * n)),
         }
     }
@@ -166,19 +176,19 @@ impl Distribution {
         (0..n).map(|i| self.factor[i * n..=i * n + i].iter().zip(z).map(|(a, z)| a * z).sum()).collect()
     }
 
-    /// Move toward the best solutions, given as the normal vectors they were drawn from, best
-    /// first. Returns false when the covariance has degenerated.
-    fn learn(&mut self, best: &[&Vec<f64>], r: &Rates) -> bool {
+    /// Move toward the best solutions of a generation, given as the normal vectors they were all
+    /// drawn from, best first. Returns false when the covariance has degenerated.
+    fn learn(&mut self, ranked: &[&Vec<f64>], r: &Rates) -> bool {
         let n = self.mean.len();
-        let steps: Vec<Vec<f64>> = best.iter().map(|z| self.step(z)).collect();
+        let steps: Vec<Vec<f64>> = ranked.iter().map(|z| self.step(z)).collect();
         let average = |vectors: &mut dyn Iterator<Item = &Vec<f64>>| {
             let mut sum = vec![0.0; n];
-            for (v, w) in vectors.zip(&r.weights) {
+            for (v, w) in vectors.zip(&r.weights[..r.weights.len() / 2]) {
                 sum.iter_mut().zip(v).for_each(|(s, x)| *s += w * x);
             }
             sum
         };
-        let z_mean = average(&mut best.iter().copied());
+        let z_mean = average(&mut ranked.iter().copied());
         let y_mean = average(&mut steps.iter());
 
         self.generations += 1;
@@ -193,10 +203,16 @@ impl Distribution {
 
         let gain = if steady { (r.c_c * (2.0 - r.c_c) * r.mu_eff).sqrt() } else { 0.0 };
         self.path_c.iter_mut().zip(&y_mean).for_each(|(p, y)| *p = (1.0 - r.c_c) * *p + gain * y);
-        let keep = 1.0 - r.c_1 - r.c_mu + if steady { 0.0 } else { r.c_1 * r.c_c * (2.0 - r.c_c) };
+        let total: f64 = r.weights.iter().sum();
+        let keep = 1.0 - r.c_1 - r.c_mu * total + if steady { 0.0 } else { r.c_1 * r.c_c * (2.0 - r.c_c) };
+        // Bad steps count by direction only, however long they were.
+        let weigh = |(w, z): (&f64, &&Vec<f64>)| {
+            if *w < 0.0 { w * n as f64 / z.iter().map(|z| z * z).sum::<f64>().max(1e-300) } else { *w }
+        };
+        let weights: Vec<f64> = r.weights.iter().zip(ranked).map(weigh).collect();
         for i in 0..n {
             for j in 0..=i {
-                let spread: f64 = steps.iter().zip(&r.weights).map(|(y, w)| w * y[i] * y[j]).sum();
+                let spread: f64 = steps.iter().zip(&weights).map(|(y, w)| w * y[i] * y[j]).sum();
                 let c = &mut self.covariance[i * n + j];
                 *c = keep * *c + r.c_1 * self.path_c[i] * self.path_c[j] + r.c_mu * spread;
             }
@@ -493,11 +509,10 @@ impl CmaEs {
             });
             self.distribution = Distribution::new(mean.collect(), self.sigma);
         } else {
-            order.truncate(self.rates.weights.len());
-            let best: Vec<&Vec<f64>> = order.iter().map(|&i| &self.normals[i]).collect();
-            let sound = self.distribution.learn(&best, &self.rates);
+            let ranked: Vec<&Vec<f64>> = order.iter().map(|&i| &self.normals[i]).collect();
+            let sound = self.distribution.learn(&ranked, &self.rates);
             // Total violation while nothing is feasible, and the objective after that.
-            let values: Vec<f64> = order
+            let values: Vec<f64> = order[..order.len() / 2]
                 .iter()
                 .map(|&i| rank_key(&self.generation[i]))
                 .map(|(violation, value)| if violation > 0.0 { violation } else { value })
