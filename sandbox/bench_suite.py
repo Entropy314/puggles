@@ -66,6 +66,10 @@ NOTES = {
     "deap": "DEAP's NSGA-II and NSGA-III have no constraint handling, so DEAP is absent from constrained problems.",
     "pygmo": "pygmo's NSGA-II does not accept constraints, it has no NSGA-III, and PyPI has it for Linux only. "
              "Its crossover probability must be below 1, so it is 0.999.",
+    "puggles-builtin": "puggles with a built-in objective can't time that objective separately, so those rows include it.",
+    "evomo": "EvoMO runs its objective inside its compiled generation, so the times for large populations include the "
+             "objective for every library. They leave out EvoMO's first two generations, in which PyTorch compiles "
+             "them: about 6 s per run on the L4.",
 }
 
 # ══ cases ══════════════════════════════════════════════════════════════════════
@@ -708,7 +712,8 @@ def quality_report(records, out):
 
 
 def timing_report(records, libs, out):
-    """Milliseconds per generation outside the objective: median [smallest, largest]."""
+    """Milliseconds per generation, without the objective where it could be timed: median [smallest, largest]."""
+    timed = any(r.get("objective_s") for r in records)
     values = collections.defaultdict(list)
     for r in records:
         values[r["case"], r["lib"]].append(r)
@@ -716,7 +721,7 @@ def timing_report(records, libs, out):
     for group in groups:
         pops = sorted({r["pop"] for r in records if r["case"].rsplit("-", 1)[0] == group})
         problem, alg = group.split("-")
-        out.append(f"\n### {problem.upper()}, {'NSGA-II' if alg == 'nsga2' else 'NSGA-III'}: ms per generation outside the objective\n")
+        out.append(f"\n### {problem.upper()}, {'NSGA-II' if alg == 'nsga2' else 'NSGA-III'}: ms per generation, {'without' if timed else 'with'} the objective\n")
         out.append("| library | " + " | ".join(f"population {p:,}" for p in pops) + " | hypervolume | CPU s / wall s |\n|" + " --- |" * (len(pops) + 3))
         for lib in libs:
             cells, hvs, load = [], [], []
