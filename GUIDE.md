@@ -75,7 +75,7 @@ Requires Rust 1.89 or later (the `gpu` feature needs a wgpu-compatible driver at
 - `Integer::new(lower, upper)` — integer in `[lower, upper]`
 - `BitBinary::new()` — 0 or 1
 
-Bounds are `Option`: `None` means unbounded (`f64::MIN`/`MAX` or `i64::MIN`/`MAX`). Each is wrapped in a `SolutionDataTypes` variant.
+`Real` needs two finite bounds. `Integer` bounds may be `None`, which means `i64::MIN` or `i64::MAX`. Each type is wrapped in a `SolutionDataTypes` variant.
 
 ---
 
@@ -850,7 +850,7 @@ Public fields worth knowing: `population: Vec<Solution>`, `archive: Vec<Solution
 - **NFE budget:** a common starting point is `population_size × 100` (≈100 generations). Hard multi-objective problems may need 1000+ generations.
 - **Population size:** 50–200 is typical. Larger populations cover the Pareto front better but cost more per generation.
 - **Execution mode:** use `MultiThreaded` (the default) for cheap-to-evaluate objectives to get free CPU parallelism; `Sequential` for tiny problems or when debugging; `GPU` only with the feature enabled and an evaluator attached.
-- **Constraints** are compared by violation count first, then by total violation magnitude. Magnitude only breaks ties between solutions with the same number of broken constraints, so constraints on wildly different scales are still worth normalizing if you rely on that tiebreak.
+- **Constraints** are compared by total violation, summed over all constraints. If yours have very different scales, normalize them, or the largest one decides.
 - **Bounds are closed:** `[lower, upper]` everywhere — generation, crossover, and mutation.
 - **Ordering problems** need `with_permutation_encoding()`; per-gene operators cannot keep a permutation valid.
 - **Archive vs. population:** the archive is the running Pareto front accumulated across iterations; the population is the current generation. For the final answer, use `get_archive()`.
