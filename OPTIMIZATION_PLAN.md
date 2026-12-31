@@ -14,6 +14,9 @@
 > generation instead of two or three times. The archive is still rebuilt each generation, not
 > maintained incrementally (the rest of B4). **Open:** B3 (buffer reuse), C2 (parallel sort),
 > C3 (O(N) crowding for M = 2). The sections below are the original design.
+>
+> **0.5.0:** ENS-SS and Best-Order-Sort are replaced by one sort that doesn't compare all pairs
+> (`pareto_fronts` in `src/dominance.rs`), so C2 is no longer needed.
 
 ## Context
 

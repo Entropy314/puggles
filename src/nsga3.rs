@@ -526,9 +526,8 @@ impl NSGAIII {
         let norm = self.normalizer.normalize(points, fronts[0].len(), combined[fronts[0][0]].feasible);
 
         // Associate each pool member with its nearest reference point (perpendicular distance).
-        let ref_norms: Vec<f64> = self.reference_points.iter().map(|r| r.iter().map(|x| x * x).sum()).collect();
-        let (assoc, dist): (Vec<usize>, Vec<f64>) =
-            norm.iter().map(|p| associate(p, &self.reference_points, &ref_norms)).unzip();
+        let directions = Directions::new(&self.reference_points);
+        let (assoc, dist): (Vec<usize>, Vec<f64>) = norm.iter().map(|p| directions.nearest(p)).unzip();
 
         // Niche counts from the already-selected members (pool[0..selected.len()]).
         let mut niche = vec![0usize; self.reference_points.len()];
@@ -680,23 +679,70 @@ fn intercepts(mut a: Vec<Vec<f64>>) -> Option<Vec<f64>> {
     (0..m).map(|i| Some(a[i][i] / a[i][m]).filter(|v| *v > 0.0 && v.is_finite())).collect()
 }
 
-/// Nearest reference point by perpendicular distance from `point` to the line through the origin
-/// and the reference point. Returns (reference index, distance).
-/// `ref_norms[j]` is the squared length of `refs[j]`.
-fn associate(point: &[f64], refs: &[Vec<f64>], ref_norms: &[f64]) -> (usize, f64) {
-    let mut best = (0usize, f64::INFINITY);
-    for (j, (r, &rr)) in refs.iter().zip(ref_norms).enumerate() {
-        if rr < f64::EPSILON {
-            continue;
-        }
-        let dot: f64 = point.iter().zip(r).map(|(p, x)| p * x).sum();
-        let t = dot / rr;
-        let perp: f64 = point.iter().zip(r).map(|(p, x)| (p - t * x).powi(2)).sum::<f64>().sqrt();
-        if perp < best.1 {
-            best = (j, perp);
-        }
+/// The reference points as lines through the origin, sorted for finding the line nearest to a point.
+struct Directions<'a> {
+    points: &'a [Vec<f64>],
+    /// |first coordinate| at length 1, ascending; index in `points`; squared length.
+    sorted: Vec<(f64, usize, f64)>,
+}
+
+impl<'a> Directions<'a> {
+    fn new(points: &'a [Vec<f64>]) -> Self {
+        let mut sorted: Vec<(f64, usize, f64)> = points
+            .iter()
+            .enumerate()
+            .map(|(j, r)| (j, r.iter().map(|x| x * x).sum::<f64>()))
+            .filter(|&(_, squared)| squared >= f64::EPSILON)
+            .map(|(j, squared)| (points[j][0].abs() / squared.sqrt(), j, squared))
+            .collect();
+        sorted.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        Directions { points, sorted }
     }
-    best
+
+    /// The nearest line (the first one if several are equally near) and its distance.
+    ///
+    /// Scaled to length 1, the point and a line's nearer end are at least as far apart as their
+    /// |first coordinates|. So the search starts at the point's own and goes outwards until that
+    /// gap alone exceeds the best distance found.
+    fn nearest(&self, point: &[f64]) -> (usize, f64) {
+        let length = point.iter().map(|x| x * x).sum::<f64>().sqrt();
+        // Zero, infinite or NaN: nothing to go by, so every line is checked.
+        let at = if length.is_normal() { point[0].abs() / length } else { f64::NAN };
+        let mut above = self.sorted.partition_point(|line| line.0 < at);
+        let mut below = above;
+        let mut best = (0, f64::INFINITY);
+        let mut reach = f64::INFINITY; // squared
+        loop {
+            let down = below.checked_sub(1).map(|i| at - self.sorted[i].0);
+            let up = self.sorted.get(above).map(|line| line.0 - at);
+            let (gap, i) = match (down, up) {
+                (None, None) => break,
+                (Some(d), u) if u.is_none_or(|u| d < u) => {
+                    below -= 1;
+                    (d, below)
+                }
+                (_, u) => {
+                    above += 1;
+                    (u.unwrap_or(f64::NAN), above - 1)
+                }
+            };
+            if gap * gap > reach {
+                break;
+            }
+            let (_, j, squared) = self.sorted[i];
+            let line = &self.points[j];
+            let t = point.iter().zip(line).map(|(p, x)| p * x).sum::<f64>() / squared;
+            let distance = point.iter().zip(line).map(|(p, x)| (p - t * x).powi(2)).sum::<f64>().sqrt();
+            if distance < best.1 || (distance == best.1 && j < best.0) {
+                best = (j, distance);
+                // Between the two unit vectors, from the sine of their angle; a little more, so
+                // that rounding can't hide a tie.
+                let sine2 = (distance / length).powi(2).min(1.0);
+                reach = 2.0 * sine2 / (1.0 + (1.0 - sine2).sqrt()) * (1.0 + 1e-9) + 1e-15;
+            }
+        }
+        best
+    }
 }
 
 #[cfg(test)]
@@ -731,6 +777,42 @@ mod tests {
         assert_eq!(pts.len(), 15);
         for p in &pts {
             assert!((p.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+        }
+    }
+
+    /// The search near a point finds exactly what checking every line finds, including which of
+    /// several equally near lines comes first.
+    #[test]
+    fn nearest_direction_matches_checking_all() {
+        let mut rng = SmallRng::seed_from_u64(5);
+        for (m, divisions) in [(1, 3), (2, 30), (3, 12), (3, 40), (4, 7), (6, 4)] {
+            let mut lines = das_dennis(m, divisions);
+            lines.extend((0..20).map(|_| (0..m).map(|_| rng.gen::<f64>()).collect()));
+            lines.push(vec![0.0; m]); // no direction: never the nearest
+            lines.push(lines[1].clone());
+            let directions = Directions::new(&lines);
+            for case in 0..600 {
+                let point: Vec<f64> = (0..m)
+                    .map(|k| match case % 6 {
+                        0 => rng.gen_range(0..4) as f64, // often on a line, or as near to several
+                        1 => rng.gen_range(-1.0..1.0),
+                        2 => lines[case % lines.len()][k] * 3.0,
+                        3 => rng.gen::<f64>() * 1e-9,
+                        4 => if k == case / 6 % m { [f64::INFINITY, 1e200, 1.0][case / 12 % 3] } else { 0.0 },
+                        _ => rng.gen(),
+                    })
+                    .collect();
+                let mut expected = (0, f64::INFINITY);
+                for (j, line) in lines.iter().enumerate() {
+                    let squared: f64 = line.iter().map(|x| x * x).sum();
+                    let t = point.iter().zip(line).map(|(p, x)| p * x).sum::<f64>() / squared;
+                    let distance = point.iter().zip(line).map(|(p, x)| (p - t * x).powi(2)).sum::<f64>().sqrt();
+                    if distance < expected.1 {
+                        expected = (j, distance);
+                    }
+                }
+                assert_eq!(directions.nearest(&point), expected, "{m} objectives, {point:?}");
+            }
         }
     }
 

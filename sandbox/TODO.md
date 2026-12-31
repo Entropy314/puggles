@@ -12,7 +12,6 @@
 - [ ] Reduce the ~0.5 s fixed GPU start-up on the L4 (device, shader, data upload); it makes 8 CPU threads win up to ~1 MB.
 
 ## Improve
-- [ ] Large populations: non-dominated sorting runs on one CPU thread and takes nearly all the time. At 10,000 solutions on the L4 machine, EvoMO needs 21 ms per generation on DTLZ2 and puggles 2,213 ms (NSGA-II). Sort on several threads or on the GPU, or point people with cheap objectives and populations of 10,000 or more to EvoMO.
 - [ ] Replace duplicate children, as pymoo does. It accounts for the only NSGA-II problems where puggles is behind pymoo with the same tournament (BNH, TNK, Truss2D: 2 or 3 variables, less than 0.001 hypervolume).
 - [ ] Portfolios of 1 KB and 1 MB: pymoo's fronts are better (31+ seeds). The whole difference is its tournament, which compares dominance before crowding instead of front rank. On the 40 suite problems neither rule wins overall.
 - [ ] GPU buffer reuse in `GpuEvaluator::evaluate_batch`.

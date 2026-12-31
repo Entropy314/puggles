@@ -1,5 +1,5 @@
 use crate::core::{Problem, Solution};
-
+use std::collections::BTreeMap;
 
 pub trait Dominance: Send + Sync {
     fn compare_solutions(&self, solution_1: &Solution, solution_2: &Solution) -> i32;
@@ -9,6 +9,12 @@ pub trait Dominance: Send + Sync {
     #[inline]
     fn compare_without_nan(&self, solution_1: &Solution, solution_2: &Solution) -> i32 {
         self.compare_solutions(solution_1, solution_2)
+    }
+
+    /// Whether this is exactly [`ParetoDominance`], which has a much faster sort than any other
+    /// comparison.
+    fn is_pareto(&self) -> bool {
+        false
     }
 }
 
@@ -21,6 +27,10 @@ fn has_nan(solution: &Solution) -> bool {
 }
 
 impl Dominance for ParetoDominance {
+    fn is_pareto(&self) -> bool {
+        true
+    }
+
     /// Returns -1 if solution_1 dominates, 1 if solution_2 dominates, 0 if non-dominated.
     /// A solution with a NaN objective loses to every solution without one.
     #[inline]
@@ -106,62 +116,8 @@ impl Dominance for ParetoDominance {
     }
 }
 
-/// Single-objective specialization of [`fast_non_dominated_sort`] (O(N log N) instead of O(N²)).
-/// Reproduces `ParetoDominance`'s M=1 ordering: feasible first, then total violation (only when
-/// `objective_constraint` is present and non-empty), then the direction-adjusted objective.
-// ponytail: assumes Pareto-style dominance, the only `Dominance` impl. If a non-Pareto
-// `Dominance` is ever added, guard the M=1 branch in `fast_non_dominated_sort` on it.
-fn single_objective_fronts(population: &[Solution]) -> Vec<Vec<usize>> {
-    let problem = &population[0].problem;
-    let use_constraints = problem.has_constraints();
-    // ParetoDominance only negates the objective when direction[0] == -1 (minimize); when
-    // direction is None it does not negate (treats it as maximize). Mirror that exactly.
-    let minimize = problem.direction.as_ref().is_some_and(|d| d[0] == -1);
-
-    // Sort key: feasible (`false`) before infeasible, then smaller violation magnitude
-    // among infeasible solutions, then higher `adj`. Mirrors the three tiers of
-    // `ParetoDominance` exactly so this fast path yields identical fronts.
-    let key = |i: usize| -> (bool, f64, f64) {
-        let infeasible = use_constraints && population[i].constraint_violation > 0;
-        let magnitude = if infeasible { population[i].constraint_violation_magnitude } else { 0.0 };
-        let obj = population[i].objective_fitness_values[0];
-        (infeasible, magnitude, if minimize { -obj } else { obj })
-    };
-
-    let mut order: Vec<usize> = (0..population.len()).collect();
-    order.sort_by(|&a, &b| {
-        let (pa, ma, aa) = key(a);
-        let (pb, mb, ab) = key(b);
-        pa.cmp(&pb)
-            .then(ma.partial_cmp(&mb).unwrap_or(std::cmp::Ordering::Equal)) // magnitude ascending
-            .then(ab.partial_cmp(&aa).unwrap_or(std::cmp::Ordering::Equal)) // adj descending
-            .then(a.cmp(&b)) // deterministic tie-break by index
-    });
-
-    // Consecutive equal keys are mutually non-dominated → same front; a strictly better key
-    // dominates → an earlier front. Same exact-f64 tie handling as the general path.
-    let mut fronts: Vec<Vec<usize>> = Vec::new();
-    let mut current: Vec<usize> = Vec::new();
-    let mut prev: Option<(bool, f64, f64)> = None;
-    for &i in &order {
-        let k = key(i);
-        if prev == Some(k) {
-            current.push(i);
-        } else {
-            if !current.is_empty() {
-                fronts.push(std::mem::take(&mut current));
-            }
-            current.push(i);
-            prev = Some(k);
-        }
-    }
-    if !current.is_empty() {
-        fronts.push(current);
-    }
-    fronts
-}
-
-/// Fast non-dominated sorting (Deb et al., 2002).
+/// Non-dominated sorting: the fronts of Deb et al. (2002), found without comparing all pairs when
+/// `dominance` is [`ParetoDominance`].
 /// Returns a vector of fronts, where each front is a vector of indices into `population`.
 /// Front 0 is the Pareto-optimal set.
 pub fn fast_non_dominated_sort<D: Dominance + ?Sized>(
@@ -193,29 +149,16 @@ fn sort_ordered<D: Dominance + ?Sized>(population: &[Solution], dominance: &D) -
     if population.is_empty() {
         return Vec::new();
     }
-    // Single-objective fast path: O(N log N), skipping the pairwise machinery entirely.
-    if population[0].problem.number_of_objectives == 1 {
-        return single_objective_fronts(population);
-    }
-    // Constraint dominance (feasibility beats objectives) breaks Best-Order-Sort's
-    // objective-sorted invariant, so constrained problems use ENS-SS (which folds constraint
-    // violations into its sort key). The common unconstrained case uses Best-Order-Sort.
-    let use_constraints = population[0].problem.has_constraints();
-    // Best-Order-Sort only pays off once the population is large enough — below ~N=200 its
-    // per-objective sorted-list overhead makes ENS-SS faster (it's ~0.8× at N=100), while it
-    // grows to ~1.4× at N=500 and ~2.3× at N=4000. Route small sorts to ENS so there is never a
-    // regression. // ponytail: threshold from the `bench_sort_bos_vs_ens` micro-benchmark (Apple M3);
-    // re-run it (`cargo test --release -- --ignored bench_sort_bos_vs_ens`) if the sort or hardware changes.
-    if use_constraints || population.len() < 200 {
-        ens_ss_fronts(population, dominance)
+    if dominance.is_pareto() {
+        pareto_fronts(population)
     } else {
-        best_order_sort(population, dominance)
+        ens_ss_fronts(population, dominance)
     }
 }
 
-/// Efficient Non-dominated Sort, sequential search. Exact fronts; handles constraint dominance.
-/// Replaces the classic O(MN²) all-pairs Deb-2002 loop — a solution is only compared against
-/// already-placed ones, no O(N)-Vec-per-item domination bookkeeping.
+/// Efficient Non-dominated Sort, sequential search: the sort for comparisons other than
+/// [`ParetoDominance`]. A solution is only compared with those already placed, but one front of N
+/// solutions still takes O(N²) comparisons.
 fn ens_ss_fronts<D: Dominance + ?Sized>(population: &[Solution], dominance: &D) -> Vec<Vec<usize>> {
     let n = population.len();
     let problem = &population[0].problem;
@@ -274,100 +217,198 @@ fn ens_ss_fronts<D: Dominance + ?Sized>(population: &[Solution], dominance: &D) 
     fronts
 }
 
-/// Best-Order-Sort (Roy, Islam, Deb 2016) for unconstrained problems. Same exact fronts as ENS,
-/// but each solution is only compared within per-objective sorted lists, so the comparison count
-/// grows more slowly with population size. Unconstrained only: the objective-sorted
-/// invariant doesn't hold under constraint dominance; `fast_non_dominated_sort` routes constrained
-/// problems to `ens_ss_fronts`.
-#[allow(clippy::needless_range_loop)] // the scan indexes q[k][i] and comp[k][f] in lock-step
-fn best_order_sort<D: Dominance + ?Sized>(population: &[Solution], dominance: &D) -> Vec<Vec<usize>> {
+/// An integer that orders like `v`, with -0.0 equal to 0.0. `v` must not be NaN.
+#[inline]
+fn order_key(v: f64) -> i64 {
+    let bits = (v + 0.0).to_bits() as i64;
+    bits ^ (((bits >> 63) as u64) >> 1) as i64
+}
+
+/// The fronts under [`ParetoDominance`], for objectives without NaN.
+///
+/// Solutions are placed from best to worst (violation, then objectives in turn), so a solution can
+/// only be dominated by one placed before it, and its front is one after the last front that holds
+/// such a solution. If front `k` holds one, so does every front before `k` (dominance is
+/// transitive), which allows a binary search. Any solution beats those with a larger violation, so
+/// each violation starts after the last front of the one before.
+///
+/// The first objective of earlier solutions is never worse, which leaves the others to compare:
+/// two objectives take O(N log N), three O(N log² N), and more search a tree.
+fn pareto_fronts(population: &[Solution]) -> Vec<Vec<usize>> {
     let n = population.len();
     let problem = &population[0].problem;
     let m = problem.number_of_objectives;
-    // Adjusted objective with "smaller = better" so each list sorts ascending (best first).
-    let signs: Vec<f64> = (0..m)
-        .map(|k| match &problem.direction {
-            Some(d) if d[k] == -1 => 1.0, // minimize: smaller objective is better
-            _ => -1.0,                    // maximize: negate so smaller adjusted is better
-        })
-        .collect();
-    let adj = |s: usize, k: usize| population[s].objective_fitness_values[k] * signs[k];
+    let constrained = problem.has_constraints();
 
-    // One sorted list per objective (ascending adjusted; lexicographic + index tie-break → a
-    // deterministic total order).
-    let q: Vec<Vec<usize>> = (0..m)
-        .map(|k| {
-            let mut v: Vec<usize> = (0..n).collect();
-            v.sort_by(|&a, &b| {
-                adj(a, k)
-                    .partial_cmp(&adj(b, k))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| {
-                        for kk in 0..m {
-                            match adj(a, kk).partial_cmp(&adj(b, kk)).unwrap_or(std::cmp::Ordering::Equal) {
-                                std::cmp::Ordering::Equal => continue,
-                                o => return o,
-                            }
-                        }
-                        std::cmp::Ordering::Equal
-                    })
-                    .then(a.cmp(&b))
-            });
-            v
-        })
-        .collect();
+    // One row per solution, smaller is better: violation, then the objectives.
+    let width = m + 1;
+    let mut rows: Vec<i64> = Vec::with_capacity(n * width);
+    for s in population {
+        let infeasible = constrained && s.constraint_violation > 0;
+        rows.push(if infeasible { order_key(s.constraint_violation_magnitude) } else { i64::MIN });
+        rows.extend((0..m).map(|k| {
+            let v = s.objective_fitness_values[k];
+            order_key(if problem.direction.as_ref().is_some_and(|d| d[k] == -1) { v } else { -v })
+        }));
+    }
+    let row = |i: usize| &rows[i * width..][..width];
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_unstable_by(|&a, &b| row(a).cmp(row(b)).then(a.cmp(&b)));
 
-    let mut rank = vec![usize::MAX; n];
-    let mut is_ranked = vec![false; n];
-    // comp[k][f] = solutions already ranked into front f that have appeared in objective k so far.
-    let mut comp: Vec<Vec<Vec<usize>>> = vec![Vec::new(); m];
-    let mut ranked_count = 0usize;
-
-    'scan: for i in 0..n {
-        for k in 0..m {
-            let s = q[k][i];
-            if is_ranked[s] {
-                let r = rank[s];
-                if comp[k].len() <= r {
-                    comp[k].resize(r + 1, Vec::new());
-                }
-                comp[k][r].push(s);
-                continue;
-            }
-            // Lowest front in objective k's comparison sets with no solution dominating s.
-            let mut target = None;
-            for f in 0..comp[k].len() {
-                let dominated = comp[k][f]
-                    .iter()
-                    .any(|&t| dominance.compare_without_nan(&population[t], &population[s]) == -1);
-                if !dominated {
-                    target = Some(f);
-                    break;
+    let mut rank = vec![0usize; n];
+    let mut fronts = 0;
+    for group in order.chunk_by(|&a, &b| row(a)[0] == row(b)[0]) {
+        // Equal solutions share a front, so only the first of them is placed.
+        let distinct = || group.chunk_by(|&a, &b| row(a) == row(b));
+        let mut last = 0;
+        let mut place = |equal: &[usize], front: usize| {
+            equal.iter().for_each(|&i| rank[i] = fronts + front);
+            last = last.max(front);
+        };
+        match m {
+            1 => distinct().enumerate().for_each(|(front, equal)| place(equal, front)),
+            2 => {
+                // The smallest second objective in each front.
+                let mut smallest: Vec<i64> = Vec::new();
+                for equal in distinct() {
+                    let y = row(equal[0])[2];
+                    let front = smallest.partition_point(|&other| other <= y);
+                    if front == smallest.len() {
+                        smallest.push(y);
+                    } else {
+                        smallest[front] = y;
+                    }
+                    place(equal, front);
                 }
             }
-            let f = match target {
-                Some(f) => f,
-                None => {
-                    comp[k].push(Vec::new());
-                    comp[k].len() - 1
+            3 => {
+                // Each front's (second, third) objectives that no other pair in it dominates: as
+                // the second grows, the third shrinks.
+                let mut stairs: Vec<BTreeMap<i64, i64>> = Vec::new();
+                for equal in distinct() {
+                    let (y, z) = (row(equal[0])[2], row(equal[0])[3]);
+                    let front =
+                        stairs.partition_point(|s| s.range(..=y).next_back().is_some_and(|(_, &other)| other <= z));
+                    if front == stairs.len() {
+                        stairs.push(BTreeMap::new());
+                    }
+                    let stair = &mut stairs[front];
+                    while let Some((&worse, _)) = stair.range(y..).next().filter(|(_, &other)| other >= z) {
+                        stair.remove(&worse);
+                    }
+                    stair.insert(y, z);
+                    place(equal, front);
                 }
-            };
-            rank[s] = f;
-            is_ranked[s] = true;
-            comp[k][f].push(s);
-            ranked_count += 1;
-            if ranked_count == n {
-                break 'scan;
             }
+            _ => {
+                let first: Vec<usize> = distinct().map(|equal| equal[0]).collect();
+                let mut tree = RankTree::new(&first, m - 1, |i| &row(i)[2..]);
+                for (at, equal) in distinct().enumerate() {
+                    let front = (tree.highest_dominator(1, &row(equal[0])[2..], -1) + 1) as usize;
+                    tree.insert(at, front as i32);
+                    place(equal, front);
+                }
+            }
+        }
+        fronts += last + 1;
+    }
+
+    let mut out: Vec<Vec<usize>> = vec![Vec::new(); fronts];
+    // The order within a front breaks ties in crowding distance, so changing it changes seeded runs.
+    if constrained || m == 1 || n < 200 {
+        order.into_iter().for_each(|i| out[rank[i]].push(i));
+    } else {
+        (0..n).for_each(|i| out[rank[i]].push(i));
+    }
+    out
+}
+
+/// A balanced k-d tree over points that are given their ranks one by one, for finding the highest
+/// rank among the points that are nowhere larger than a given one.
+struct RankTree {
+    width: usize,
+    leaves: usize,
+    /// Position in the tree of each point, in the order given to [`new`](Self::new).
+    position: Vec<usize>,
+    /// By position: coordinates, and rank (-1 until inserted).
+    points: Vec<i64>,
+    ranks: Vec<i32>,
+    /// By node (1 is the root, `i`'s children are `2i` and `2i + 1`), over its inserted points:
+    /// the smallest and largest coordinates, and the highest rank.
+    low: Vec<i64>,
+    high: Vec<i64>,
+    top: Vec<i32>,
+}
+
+impl RankTree {
+    fn new<'a>(ids: &[usize], width: usize, point: impl Fn(usize) -> &'a [i64]) -> Self {
+        let n = ids.len();
+        let leaves = (n / 8).next_power_of_two();
+        let mut by_position: Vec<usize> = (0..n).collect();
+        let mut nodes = 1;
+        let mut coordinate = 0;
+        while nodes < leaves {
+            for node in 0..nodes {
+                let part = &mut by_position[n * node / nodes..n * (node + 1) / nodes];
+                let middle = n * (2 * node + 1) / (2 * nodes) - n * node / nodes;
+                part.select_nth_unstable_by_key(middle, |&at| point(ids[at])[coordinate]);
+            }
+            nodes *= 2;
+            coordinate = (coordinate + 1) % width;
+        }
+        let mut position = vec![0; n];
+        by_position.iter().enumerate().for_each(|(p, &at)| position[at] = p);
+        RankTree {
+            width,
+            leaves,
+            position,
+            points: by_position.iter().flat_map(|&at| point(ids[at])).copied().collect(),
+            ranks: vec![-1; n],
+            low: vec![i64::MAX; 2 * leaves * width],
+            high: vec![i64::MIN; 2 * leaves * width],
+            top: vec![-1; 2 * leaves],
         }
     }
 
-    let max_rank = rank.iter().copied().filter(|&r| r != usize::MAX).max().unwrap_or(0);
-    let mut fronts: Vec<Vec<usize>> = vec![Vec::new(); max_rank + 1];
-    for s in 0..n {
-        fronts[rank[s]].push(s);
+    fn insert(&mut self, at: usize, rank: i32) {
+        let (w, p) = (self.width, self.position[at]);
+        self.ranks[p] = rank;
+        let point = &self.points[p * w..][..w];
+        // The leaf whose range `n * leaf / leaves ..` holds `p`.
+        let mut node = self.leaves + ((p + 1) * self.leaves - 1) / self.ranks.len();
+        while node > 0 {
+            self.top[node] = self.top[node].max(rank);
+            for (k, &v) in point.iter().enumerate() {
+                let (low, high) = (&mut self.low[node * w + k], &mut self.high[node * w + k]);
+                *low = v.min(*low);
+                *high = v.max(*high);
+            }
+            node /= 2;
+        }
     }
-    fronts
+
+    /// The highest rank below `node` among the points `<= point` in every coordinate, or `best`
+    /// if none is higher.
+    fn highest_dominator(&self, node: usize, point: &[i64], best: i32) -> i32 {
+        let w = self.width;
+        let covers = |other: &[i64]| other.iter().zip(point).all(|(a, b)| a <= b);
+        if self.top[node] <= best || !covers(&self.low[node * w..][..w]) {
+            return best;
+        }
+        if covers(&self.high[node * w..][..w]) {
+            return self.top[node];
+        }
+        if node >= self.leaves {
+            let (n, leaf) = (self.ranks.len(), node - self.leaves);
+            return (n * leaf / self.leaves..n * (leaf + 1) / self.leaves)
+                .filter(|&p| self.ranks[p] > best && covers(&self.points[p * w..][..w]))
+                .map(|p| self.ranks[p])
+                .fold(best, i32::max);
+        }
+        let (left, right) = (2 * node, 2 * node + 1);
+        let (a, b) = if self.top[left] >= self.top[right] { (left, right) } else { (right, left) };
+        self.highest_dominator(b, point, self.highest_dominator(a, point, best))
+    }
 }
 
 /// Crowding distance assignment for a single front.
@@ -382,27 +423,23 @@ pub fn crowding_distance(population: &[Solution], front_indices: &[usize]) -> Ve
     let n_objectives = population[front_indices[0]].problem.number_of_objectives;
 
     for m in 0..n_objectives {
-        // Sort front by objective m
-        let mut sorted_local: Vec<usize> = (0..n).collect();
-        sorted_local.sort_by(|&a, &b| {
-            let va = population[front_indices[a]].objective_fitness_values[m];
-            let vb = population[front_indices[b]].objective_fitness_values[m];
-            va.partial_cmp(&vb).unwrap_or(std::cmp::Ordering::Equal)
-        });
+        // The front by objective m, equal values in the order given. NaN goes to the ends.
+        let mut sorted: Vec<(f64, usize)> = front_indices
+            .iter()
+            .enumerate()
+            .map(|(local, &i)| (population[i].objective_fitness_values[m] + 0.0, local)) // -0.0 is 0.0
+            .collect();
+        sorted.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
 
-        let f_min = population[front_indices[sorted_local[0]]].objective_fitness_values[m];
-        let f_max = population[front_indices[sorted_local[n - 1]]].objective_fitness_values[m];
-        let range = f_max - f_min;
-
+        let (first, last) = (sorted[0], sorted[n - 1]);
         // Boundary solutions get infinite distance
-        distances[sorted_local[0]] = f64::INFINITY;
-        distances[sorted_local[n - 1]] = f64::INFINITY;
+        distances[first.1] = f64::INFINITY;
+        distances[last.1] = f64::INFINITY;
 
+        let range = last.0 - first.0;
         if range > f64::EPSILON {
-            for i in 1..(n - 1) {
-                let prev = population[front_indices[sorted_local[i - 1]]].objective_fitness_values[m];
-                let next = population[front_indices[sorted_local[i + 1]]].objective_fitness_values[m];
-                distances[sorted_local[i]] += (next - prev) / range;
+            for three in sorted.windows(3) {
+                distances[three[1].1] += (three[2].0 - three[0].0) / range;
             }
         }
     }
@@ -674,97 +711,65 @@ mod tests {
         r
     }
 
+    /// The Pareto sort gives the fronts of the definition, and so does the sort for other
+    /// comparisons. Few distinct values, so there are many ties, equal solutions and fronts.
     #[test]
-    fn test_best_order_sort_matches_naive() {
+    fn sorts_match_the_definition() {
         use rand::rngs::SmallRng;
         use rand::{Rng, SeedableRng};
         let mut rng = SmallRng::seed_from_u64(42);
-        // Small objective range → lots of ties and multiple fronts, the stressful case.
-        for &(n, m) in &[(20usize, 2usize), (30, 3), (50, 3), (40, 4), (60, 2)] {
-            let problem = Arc::new(Problem {
-                solution_length: 1,
-                number_of_objectives: m,
-                objective_constraint: None,
-                objective_constraint_operands: None,
-                direction: Some(vec![-1; m]),
-                solution_data_types: vec![SolutionDataTypes::Real(Real::new(Some(0.), Some(1.)))],
-                variable_constraints: None,
-                number_of_constraints: 0,
-                encoding: crate::core::Encoding::PerGene,
-                eval_fn: EvalFn::single(|x| x.clone()),
-            });
-            let pop: Vec<Solution> = (0..n)
-                .map(|_| {
-                    let objs: Vec<f64> = (0..m).map(|_| (rng.gen::<u32>() % 5) as f64).collect();
-                    Solution {
-                        problem: Arc::clone(&problem),
-                        solution: vec![0.0],
-                        objective_fitness_values: objs.into(),
-                        constraint_values: smallvec![], returned_constraints: Default::default(),
-                        evaluated: true,
-                        constraint_violation: 0,
-                        constraint_violation_magnitude: 0.0,
-                        feasible: true,
-                    }
-                })
-                .collect();
-
-            let bos = fronts_to_rank(&best_order_sort(&pop, &ParetoDominance), n);
-            let naive = naive_reference_fronts(&pop, &ParetoDominance);
-            assert_eq!(bos, naive, "Best-Order-Sort ranks differ from naive for n={n} m={m}");
+        for (n, m) in [(1, 2), (9, 4), (40, 1), (60, 2), (60, 3), (60, 4), (120, 5), (250, 2), (250, 3), (250, 4), (250, 6)] {
+            for constrained in [false, true] {
+                let problem = problem(m, constrained);
+                let pop: Vec<Solution> = (0..n)
+                    .map(|_| {
+                        let objs: Vec<f64> = (0..m).map(|_| [-1.5, -0.0, 0.0, 1.0, 2.0, f64::INFINITY][rng.gen_range(0..6)]).collect();
+                        let v = if constrained { rng.gen_range(0..3) } else { 0 };
+                        evaluated(&problem, &objs, v, if v > 0 { rng.gen_range(1..4) as f64 } else { 0.0 })
+                    })
+                    .collect();
+                let expected = naive_reference_fronts(&pop, &ParetoDominance);
+                assert_eq!(fronts_to_rank(&pareto_fronts(&pop), n), expected, "n={n} m={m} constrained={constrained}");
+                assert_eq!(fronts_to_rank(&ens_ss_fronts(&pop, &ParetoDominance), n), expected);
+            }
         }
     }
 
-    // Timing only: `cargo test bench_sort -- --ignored --nocapture`. Compares Best-Order-Sort
-    // vs ENS-SS on random M=3 populations across sizes, to see where BOS's edge appears.
+    /// Timing only: `cargo test --release bench_sort -- --ignored --nocapture`.
     #[test]
     #[ignore]
-    fn bench_sort_bos_vs_ens() {
+    fn bench_sort() {
         use rand::rngs::SmallRng;
         use rand::{Rng, SeedableRng};
-        use std::time::Instant;
-        let m = 3;
-        for &n in &[100usize, 200, 500, 1000, 2000, 4000] {
-            let mut rng = SmallRng::seed_from_u64(7);
-            let problem = Arc::new(Problem {
-                solution_length: 1,
-                number_of_objectives: m,
-                objective_constraint: None,
-                objective_constraint_operands: None,
-                direction: Some(vec![-1; m]),
-                solution_data_types: vec![SolutionDataTypes::Real(Real::new(Some(0.), Some(1.)))],
-                variable_constraints: None,
-                number_of_constraints: 0,
-                encoding: crate::core::Encoding::PerGene,
-                eval_fn: EvalFn::single(|x| x.clone()),
-            });
-            let pop: Vec<Solution> = (0..n)
-                .map(|_| Solution {
-                    problem: Arc::clone(&problem),
-                    solution: vec![0.0],
-                    objective_fitness_values: (0..m).map(|_| rng.gen::<f64>()).collect(),
-                    constraint_values: smallvec![], returned_constraints: Default::default(),
-                    evaluated: true,
-                    constraint_violation: 0,
-                    constraint_violation_magnitude: 0.0,
-                    feasible: true,
-                })
-                .collect();
-            let reps = 50;
-            let t = Instant::now();
-            for _ in 0..reps {
-                std::hint::black_box(best_order_sort(&pop, &ParetoDominance));
+        for m in [2, 3, 4, 6, 10] {
+            for n in [50, 200, 2_000, 20_000] {
+                let mut rng = SmallRng::seed_from_u64(7);
+                let problem = problem(m, false);
+                let mut time = |spread: f64, sort: &dyn Fn(&[Solution]) -> Vec<Vec<usize>>| {
+                    // `spread` 1: uniform points, many fronts. Near 0: nearly all in one front.
+                    let pop: Vec<Solution> = (0..n)
+                        .map(|_| {
+                            let x: Vec<f64> = (0..m).map(|_| rng.gen::<f64>()).collect();
+                            let length = x.iter().map(|v| v * v).sum::<f64>().sqrt();
+                            let objs: Vec<f64> = x.iter().map(|v| spread * v + (1.0 - spread) * v / length).collect();
+                            evaluated(&problem, &objs, 0, 0.0)
+                        })
+                        .collect();
+                    let started = std::time::Instant::now();
+                    let mut runs = 0;
+                    while runs == 0 || started.elapsed().as_secs_f64() < 0.05 {
+                        std::hint::black_box(sort(&pop));
+                        runs += 1;
+                    }
+                    started.elapsed().as_secs_f64() * 1e3 / runs as f64
+                };
+                let mut line = format!("{m:>2} objectives, {n:>6} solutions:");
+                for (name, spread) in [("many fronts", 1.0), ("one front", 0.001)] {
+                    let (fast, simple) = (time(spread, &pareto_fronts), time(spread, &|p| ens_ss_fronts(p, &ParetoDominance)));
+                    line += &format!("  {name} {fast:>8.3} ms (simple sort {simple:>8.3})");
+                }
+                println!("{line}");
             }
-            let bos_us = t.elapsed().as_secs_f64() * 1e6 / reps as f64;
-            let t = Instant::now();
-            for _ in 0..reps {
-                std::hint::black_box(ens_ss_fronts(&pop, &ParetoDominance));
-            }
-            let ens_us = t.elapsed().as_secs_f64() * 1e6 / reps as f64;
-            println!(
-                "N={n:>5}  BOS {bos_us:>9.1} µs   ENS {ens_us:>9.1} µs   speedup {:.2}×",
-                ens_us / bos_us
-            );
         }
     }
 
@@ -842,8 +847,7 @@ mod tests {
         }
     }
 
-    /// Certifies both sorts (ENS below 200 solutions or with constraints, Best-Order-Sort above)
-    /// and the single-objective path on random, tie-heavy populations.
+    /// Certifies the sort on random, tie-heavy populations.
     #[test]
     fn sorts_give_valid_fronts() {
         use rand::rngs::SmallRng;

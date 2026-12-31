@@ -37,6 +37,21 @@ runs give different results than in 0.4.0, because parent selection changed (see
 - `NSGAIII` in Python takes `crossover_config` and `mutation_config`; in Rust its
   `crossover_manager` and `mutation_manager` are public.
 
+### Faster
+
+- **Large populations.** Non-dominated sorting no longer compares all pairs, and NSGA-III matches
+  each solution with nearby reference directions only. Time per generation outside the objective,
+  at population 10,000 on one core of an Apple M3:
+
+  | | Before | Now |
+  | --- | --- | --- |
+  | NSGA-II, ZDT1 (2 objectives) | 181 ms | 10 ms |
+  | NSGA-II, DTLZ2 (3 objectives) | 397 ms | 11 ms |
+  | NSGA-III, DTLZ2 (3 objectives) | 658 ms | 20 ms |
+
+  Problems with constraints gain the most, and small populations gain too: about 2× at 100. This
+  changes no result: a seeded run gives the same solutions as it does with the slow sort.
+
 ### Fixed
 
 - **Every solution competes for parenthood equally often.** Tournaments drew contestants with
@@ -70,6 +85,8 @@ runs give different results than in 0.4.0, because parent selection changed (see
 
 Rust:
 
+- `fast_non_dominated_sort` with a `Dominance` of your own uses a slower general sort. It now also
+  honours it with one objective, where it used to apply Pareto dominance.
 - `EvalFn::Single` and `EvalFn::Batch` hold an `Arc` of a closure. Write `EvalFn::single(f)` and
   `EvalFn::batch(f)`. Code that uses `Problem::new` doesn't change.
 - `Problem` has a new field `number_of_constraints` (0 for none) and `Solution` a new field
