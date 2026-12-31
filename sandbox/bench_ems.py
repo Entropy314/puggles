@@ -33,7 +33,7 @@ import time
 
 import numpy as np
 
-from bench_datasets import TIME, hardware, resources
+from bench_datasets import TIME, hardware, resources, save
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SITES = 32
@@ -385,11 +385,11 @@ def driver(args):
                 if r["status"] in ("timeout", "not built", "no GPU"):
                     too_slow.add(r["lib"]) if r["status"] == "timeout" else None
                     gave_up.add(lib)
-                json.dump({"records": records}, open(out, "w"))  # checkpoint
+                save(out, {"records": records})
     greedy = {s: run_greedy(s) for s in dict.fromkeys(r["size"] for r in records)}
     add_hypervolume(records, greedy)
     hw = hardware()
-    json.dump({"hardware": hw, "greedy": greedy, "records": records}, open(out, "w"), indent=1)
+    save(out, {"hardware": hw, "greedy": greedy, "records": records}, indent=1)
     print("\nHARDWARE", json.dumps(hw))
     print(tables(records, greedy))
 

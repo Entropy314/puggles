@@ -640,6 +640,12 @@ def tables(records):
     return "\n".join(out)
 
 
+def save(path, data, indent=None):
+    with open(path + ".tmp", "w") as f:
+        json.dump(data, f, indent=indent)
+    os.replace(path + ".tmp", path)  # a Spot VM can stop at any time: never leave half a file
+
+
 def driver(args):
     opt = dict(zip(args[::2], args[1::2]))
     sizes = opt.get("--sizes", ",".join(s for s, _, _ in SIZES)).split(",")
@@ -667,10 +673,10 @@ def driver(args):
                           f"{r.get('err', '')[-200:]}", flush=True)
                     if r["status"] in ("timeout", "not built", "no GPU"):
                         gave_up.add(lib)
-                    json.dump({"records": records}, open(out, "w"))  # checkpoint
+                    save(out, {"records": records})
     add_hypervolume(records)
     hw = hardware()
-    json.dump({"hardware": hw, "records": records}, open(out, "w"), indent=1)
+    save(out, {"hardware": hw, "records": records}, indent=1)
     print("\nHARDWARE", json.dumps(hw))
     print(tables(records))
 
