@@ -2,6 +2,8 @@
 
 import json
 import math
+import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -77,16 +79,14 @@ def test_stop_button_ends_the_run(problem):
     ga = pg.NSGAII(problem, population_size=20, seed=3)
     dash = pg.Dashboard(problem, open_browser=False)
 
-    def press_stop():
-        deadline = time.time() + 10
-        while dash.frame_count < 3 and time.time() < deadline:
-            time.sleep(0.01)
-        post(dash, "api/stop")
-
-    t = threading.Thread(target=press_stop)
-    t.start()
+    # From another process, as a browser does: a thread here would wait for the GIL, for seconds.
+    press = (
+        "import sys, time, urllib.request as u; time.sleep(0.5);"
+        "u.urlopen(u.Request(sys.argv[1], method='POST', data=b''), timeout=5)"
+    )
+    pressed = subprocess.Popen([sys.executable, "-c", press, dash.url + "api/stop"])
     ga.run(10_000_000, callback=dash)
-    t.join()
+    assert pressed.wait(timeout=10) == 0
     assert ga.nfe < 10_000_000
     assert dash.state == "stopped"
     dash.close()
