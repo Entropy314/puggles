@@ -8,12 +8,11 @@
 - [ ] Report: fix `benchmarks_datasets.md` summary tables to include the M3 quiet rerun and the L4 Vulkan run (only `report_ffi_and_final.md` has them).
 
 ## Measure
-- [ ] Full run of the public suite (`scripts/gcp/run_suite.sh`, 31 seeds for quality, 11 runs for timings). The 3-seed pilot of 2026-12-30 ran end to end on both VMs; its problems are fixed.
 - [ ] Reduce the ~0.5 s fixed GPU start-up on the L4 (device, shader, data upload); it makes 8 CPU threads win up to ~1 MB.
 
 ## Improve
 - [ ] GPU buffer reuse in `GpuEvaluator::evaluate_batch`.
 - [ ] Faster CPU row scan (dedicated dot-product kernel), and let `Auto` consider row scan and CUDA.
 - [ ] f32 mode for the Rust-CUDA kernel, to test whether f64 explains PyTorch's win.
-- [ ] CPU-only 1 GB: puggles 8 threads is slower than pymoo + Numba (35 s vs 11 s on the L4 VM; 16.5 s vs 6.3 s on the M3). Route large CPU runs through a row-scan or batch path by default.
+- [ ] CPU-only 1 GB: puggles 8 threads is slower than pymoo + Numba (25.8 s vs 8.3 s in the full benchmark). Route large CPU runs through a row-scan or batch path by default.
 - [ ] Tiny single-objective (1 KB): genetic_algorithm is ~3× faster than puggles. Look at per-run fixed cost.

@@ -1,0 +1,278 @@
+++ cd ..
+++ cargo test --release --features gpu
+ Downloading crates ...
+  Downloaded getrandom v0.2.11
+  Downloaded either v1.13.0
+  Downloaded cfg-if v1.0.0
+  Downloaded gpu-alloc-types v0.3.0
+  Downloaded bitflags v2.11.0
+  Downloaded gpu-alloc v0.6.0
+  Downloaded arrayvec v0.7.6
+  Downloaded crossbeam-utils v0.8.20
+  Downloaded crossbeam-deque v0.8.5
+  Downloaded ppv-lite86 v0.2.17
+  Downloaded quote v1.0.44
+  Downloaded once_cell v1.21.3
+  Downloaded pkg-config v0.3.32
+  Downloaded unicode-ident v1.0.23
+  Downloaded profiling v1.0.17
+  Downloaded rayon v1.10.0
+  Downloaded indexmap v2.2.6
+  Downloaded syn v2.0.114
+  Downloaded rayon-core v1.12.1
+  Downloaded libc v0.2.150
+   Compiling cfg-if v1.0.0
+   Compiling proc-macro2 v1.0.106
+   Compiling cfg_aliases v0.1.1
+   Compiling libc v0.2.150
+   Compiling quote v1.0.44
+   Compiling unicode-ident v1.0.23
+   Compiling bitflags v2.11.0
+   Compiling crossbeam-utils v0.8.20
+   Compiling parking_lot_core v0.9.12
+   Compiling thiserror v1.0.69
+   Compiling naga v22.1.0
+   Compiling libloading v0.8.9
+   Compiling unicode-width v0.1.14
+   Compiling hashbrown v0.14.5
+   Compiling equivalent v1.0.2
+   Compiling ash v0.38.0+1.3.281
+   Compiling bit-vec v0.7.0
+   Compiling termcolor v1.4.1
+   Compiling foldhash v0.1.5
+   Compiling smallvec v1.15.1
+   Compiling khronos-egl v6.0.0
+   Compiling scopeguard v1.2.0
+   Compiling lock_api v0.4.14
+   Compiling bit-set v0.6.0
+   Compiling hashbrown v0.15.5
+   Compiling codespan-reporting v0.11.1
+   Compiling gpu-alloc-types v0.3.0
+   Compiling syn v2.0.114
+   Compiling gpu-descriptor-types v0.2.0
+   Compiling spirv v0.3.0+sdk-1.3.268.0
+   Compiling wgpu-hal v22.0.0
+   Compiling indexmap v2.2.6
+   Compiling log v0.4.29
+   Compiling arrayvec v0.7.6
+   Compiling serde_core v1.0.228
+   Compiling rustc-hash v1.1.0
+   Compiling hexf-parse v0.2.1
+   Compiling unicode-xid v0.2.6
+   Compiling gpu-descriptor v0.3.2
+   Compiling crossbeam-epoch v0.9.18
+   Compiling parking_lot v0.12.5
+   Compiling gpu-alloc v0.6.0
+   Compiling getrandom v0.2.11
+   Compiling wgpu-types v22.0.0
+   Compiling wgpu-core v22.1.0
+   Compiling once_cell v1.21.3
+   Compiling glow v0.13.1
+   Compiling rayon-core v1.12.1
+   Compiling litrs v1.0.0
+   Compiling profiling v1.0.17
+   Compiling raw-window-handle v0.6.2
+   Compiling renderdoc-sys v1.1.0
+   Compiling rand_core v0.6.4
+   Compiling crossbeam-deque v0.8.5
+   Compiling wgpu v22.1.0
+   Compiling zmij v1.0.23
+   Compiling document-features v0.2.12
+   Compiling serde v1.0.228
+   Compiling ppv-lite86 v0.2.17
+   Compiling rand_chacha v0.3.1
+   Compiling either v1.13.0
+   Compiling static_assertions v1.1.0
+   Compiling serde_json v1.0.154
+   Compiling rand v0.8.6
+   Compiling thiserror-impl v1.0.69
+   Compiling serde_derive v1.0.228
+   Compiling rayon v1.10.0
+   Compiling pollster v0.3.0
+   Compiling itoa v1.0.18
+   Compiling memchr v2.8.3
+   Compiling puggles v0.5.0 (/home/entropy/puggles)
+    Finished `release` profile [optimized] target(s) in 1m 26s
+     Running unittests src/lib.rs (target/release/deps/puggles-cb92a3188bebd682)
+
+running 105 tests
+test benchmark_objective_functions::tests::dtlz_with_too_few_variables_says_so - should panic ... ok
+test benchmark_objective_functions::tests::optimal_points_are_on_the_published_fronts ... ok
+test benchmark_objective_functions::tests::test_hyper_parabloid ... ok
+test benchmark_objective_functions::tests::test_hyper_parabloid_5_loc ... ok
+test benchmark_objective_functions::tests::test_parabloid ... ok
+test core::tests::test_bit_binary ... ok
+test core::tests::test_generate_solution ... ok
+test core::tests::test_integer ... ok
+test benchmark_objective_functions::tests::dtlz_objectives_lie_on_their_surfaces ... ok
+test core::tests::test_problem_initialization ... ok
+test core::tests::test_problem_with_constraints ... ok
+test core::tests::test_real ... ok
+test core::tests::test_solution_constraint_violation ... ok
+test core::tests::test_solution_evaluation ... ok
+test core::tests::test_solution_feasibility ... ok
+test dominance::tests::bench_sort ... ignored
+test core::tests::test_variable_constraints ... ok
+test dominance::tests::test_crowding_distance_boundary ... ok
+test dominance::tests::test_fast_non_dominated_sort ... ok
+test dominance::tests::test_pareto_dominance_sol2_dominates ... ok
+test gatypes::tests::test_bit_binary_generation ... ok
+test dominance::tests::test_pareto_dominance_non_dominated ... ok
+test dominance::tests::test_pareto_dominance_sol1_dominates ... ok
+test dominance::tests::dominance_is_a_strict_partial_order ... ok
+test gatypes::tests::test_integer_generation_reaches_upper_bound ... ok
+test gatypes::tests::test_integer_invalid_bounds - should panic ... ok
+test gatypes::tests::test_integer_generation_with_bounds ... ok
+test gatypes::tests::test_integer_one_sided_none_is_validated ... ok
+test gatypes::tests::test_real_generation_with_bounds ... ok
+test gatypes::tests::test_integer_generation_without_bounds ... ok
+test gatypes::tests::test_real_invalid_bounds - should panic ... ok
+test gatypes::tests::test_real_requires_finite_bounds ... ok
+test gatypes::tests::test_try_new_ok ... ok
+test genetic_algorithms_v2::tests::test_effective_mode ... ok
+test genetic_algorithms_v2::tests::test_execution_mode_default ... ok
+test genetic_algorithms_v2::tests::test_nsgaii_auto_initialize_on_run ... ok
+test genetic_algorithms_v2::tests::test_execution_info_reports_fallback ... ok
+test genetic_algorithms_v2::tests::test_nsgaii_initialize_multithreaded ... ok
+test genetic_algorithms_v2::tests::test_nsgaii_initialize_sequential ... ok
+test genetic_algorithms_v2::tests::test_nsgaii_iterate_preserves_population_size ... ok
+test genetic_algorithms_v2::tests::test_nsgaii_mixed_types ... ok
+test genetic_algorithms_v2::tests::test_checkpoint_roundtrip ... ok
+test genetic_algorithms_v2::tests::test_nsgaii_gpu_fallback_to_multithreaded ... ok
+test genetic_algorithms_v2::tests::test_nsgaii_multi_objective_run ... ok
+test genetic_algorithms_v2::tests::test_auto_mode_picks_the_cheapest_path ... ok
+test genetic_algorithms_v2::tests::test_nsgaii_run_timed ... ok
+test genetic_algorithms_v2::tests::test_nsgaii_multithreaded_archive_nonempty ... ok
+test genetic_algorithms_v2::tests::test_nsgaii_routes_gpu_mode_to_an_attached_batch_evaluator ... ok
+test genetic_algorithms_v2::tests::test_nsgaii_single_objective_run ... ok
+test genetic_algorithms_v2::tests::test_run_until_converged_stops_early ... ok
+test dominance::tests::sorts_give_valid_fronts ... ok
+test genetic_operators::crossover::tests::test_default_crossover_manager ... ok
+test genetic_operators::crossover::tests::test_parent_centric_crossover ... ok
+test genetic_operators::crossover::tests::test_sbx_crossover ... ok
+test genetic_operators::crossover::tests::test_sbx_crossover_same_values ... ok
+test genetic_operators::crossover::tests::test_sbx_crossover_same_values_with_bounds ... ok
+test genetic_operators::crossover::tests::test_uniform_crossover_with_bitbinary_and_integer ... ok
+test genetic_operators::crossover::tests::test_unimodal_distribution_crossover ... ok
+test genetic_operators::mutation::tests::polynomial_step_is_mirror_symmetric ... ok
+test genetic_operators::mutation::tests::test_bit_flip_mutation ... ok
+test genetic_operators::mutation::tests::test_default_mutation_manager ... ok
+test genetic_operators::mutation::tests::test_gaussian_mutation_with_integer_and_real ... ok
+test genetic_operators::mutation::tests::test_polynomial_mutation_with_integer_and_real ... ok
+test genetic_operators::mutation::tests::test_uniform_mutation_with_integer_and_real ... ok
+test genetic_operators::selectors::tests::everybody_competes_equally_often ... ok
+test genetic_operators::selectors::tests::test_crowding_compare ... ok
+test genetic_operators::crossover::tests::sbx_children_stay_in_bounds ... ok
+test genetic_operators::selectors::tests::test_crowding_tournament_selector ... ok
+test gpu_evaluator::tests::an_invalid_shader_is_an_error ... ignored, needs a GPU adapter
+test gpu_evaluator::tests::default_and_partials_modes_match_the_cpu ... ignored, needs a GPU adapter
+test genetic_algorithms_v2::tests::test_run_with_matches_run_and_stops_early ... ok
+test genetic_algorithms_v2::tests::test_seeded_runs_are_reproducible ... ok
+test metrics::tests::hypervolume_counts_unit_cells ... ok
+test genetic_operators::crossover::tests::real_crossovers_are_mirror_symmetric ... ok
+test dominance::tests::sorts_match_the_definition ... ok
+test genetic_algorithms_v2::tests::test_archive_has_no_repeated_genomes ... ok
+test metrics::tests::igd_plus_ignores_objectives_that_are_better ... ok
+test metrics::tests::test_hypervolume_2d ... ok
+test metrics::tests::test_igd ... ok
+test metrics::tests::test_spacing ... ok
+test islands::tests::test_run_islands_returns_nondominated_front ... ok
+test islands::tests::test_islands_cover_at_least_single_island ... ok
+test nsga3::tests::test_das_dennis_count ... ok
+test metrics::tests::hypervolume_matches_the_exact_integral ... ok
+test islands::tests::test_run_islands_is_reproducible ... ok
+test nsga3::tests::test_intercepts_never_exceed_the_worst_value_seen ... ok
+test nsga3::tests::test_intercepts_of_a_known_plane ... ok
+test nsga3::tests::test_normalization_maps_a_flat_front_onto_the_reference_plane ... ok
+test nsga3::tests::test_nsga3_execution_info_reports_the_gpu_fallback ... ok
+test nsga3::tests::test_equally_crowded_directions_are_chosen_at_random ... ok
+test nsga3::tests::test_archive_has_no_repeated_genomes ... ok
+test nsga3::tests::test_nsga3_reproducible ... ok
+test row_scan::tests::matches_a_per_solution_scan ... ok
+test scan::tests::bad_input_is_an_error ... ok
+test nsga3::tests::test_nsga3_runs_and_keeps_size ... ok
+test scan::tests::simd_does_not_change_a_bit ... ok
+test scan::tests::the_gpu_is_within_the_f32_error_bound ... ignored, needs a GPU adapter
+test nsga3::tests::test_nsga3_run_with_matches_run_and_stops_early ... ok
+test nsga3::tests::nearest_direction_matches_checking_all ... ok
+test scan::tests::auto_settles_after_the_start_up_cost ... ok
+test scan::tests::the_thread_count_does_not_change_a_bit ... ok
+test metrics::tests::hypervolume_in_three_dimensions_matches_the_exact_integral ... ok
+test scan::tests::matches_a_per_solution_scan ... ok
+test nsga3::tests::test_focus_concentrates_the_front_near_the_aspiration ... ok
+test genetic_algorithms_v2::tests::test_execution_modes_use_expected_evaluation_threads ... ok
+
+test result: ok. 101 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.20s
+
+     Running tests/closures_constraints_ask_tell.rs (target/release/deps/closures_constraints_ask_tell-0c954995f1597097)
+
+running 7 tests
+test a_nan_constraint_value_is_a_violation ... ok
+test an_objective_that_forgets_its_constraints_is_reported - should panic ... ok
+test tell_rejects_bad_input_and_can_be_retried ... ok
+test a_closure_can_own_its_data ... ok
+test checkpoints_carry_returned_constraints ... ok
+test ask_tell_matches_run ... ok
+test returned_constraints_match_variable_constraints ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/encodings_and_constraints.rs (target/release/deps/encodings_and_constraints-4213cf90554899ee)
+
+running 11 tests
+test arithmetic_crossover_produces_distinct_children ... ok
+test gaussian_mutation_is_two_sided ... ok
+test budget_smaller_than_population_still_archives ... ok
+test half_configured_objective_constraints_are_rejected - should panic ... ok
+test optional_objective_constraint_elements_are_skipped ... ok
+test uniform_crossover_recombines_rather_than_swapping ... ok
+test zero_population_is_rejected_instead_of_hanging - should panic ... ok
+test variable_constraints_drive_dominance ... ok
+test real_encoding_still_converges ... ok
+test integer_encoding_beats_random_search ... ok
+test binary_encoding_solves_onemax ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/fixes_and_features.rs (target/release/deps/fixes_and_features-f0075323f847965a)
+
+running 21 tests
+test checkpoint_without_magnitude_field_still_loads ... ok
+test equally_infeasible_solutions_rank_by_violation_magnitude ... ok
+test feasible_still_beats_infeasible ... ok
+test hv_convergence_rejects_a_reference_of_the_wrong_length - should panic ... ok
+test integer_upper_bound_is_generatable ... ok
+test nan_constraint_is_a_violation ... ok
+test one_sided_bounds_are_validated_at_construction ... ok
+test checkpoint_roundtrip_preserves_violation_magnitude ... ok
+test order_crossover_preserves_permutations ... ok
+test nsga3_gpu_mode_falls_back_and_still_runs ... ok
+test nsga3_supports_batch_objective ... ok
+test permutation_encoding_generates_permutations ... ok
+test unbounded_real_is_rejected_not_deferred_to_a_rand_panic ... ok
+test violation_magnitude_orders_fronts ... ok
+test try_new_reports_configuration_errors_instead_of_panicking ... ok
+test swap_mutation_preserves_permutations ... ok
+test islands_produce_a_valid_front ... ok
+test hv_convergence_stops_early_and_reports_hypervolume ... ok
+test permutation_ga_beats_random_search_and_stays_valid ... ok
+test invalid_objectives_never_reach_the_archive ... ok
+test optimum_at_either_bound_is_equally_easy ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
+   Doc-tests puggles
+
+running 5 tests
+test src/checkpoint.rs - checkpoint (line 9) ... ignored
+test src/islands.rs - islands (line 10) ... ignored
+test src/genetic_algorithms_v2.rs - genetic_algorithms_v2::NSGAII::ask (line 615) ... ok
+test src/row_scan.rs - row_scan (line 13) ... ok
+test src/scan.rs - scan (line 8) ... ok
+
+test result: ok. 3 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 6.00s
+
+++ '[' cpu = cpu ']'
+++ /home/entropy/puggles/sandbox/.venv/bin/python -m pytest -q ../python/tests
+.....................s...........s........s                              [100%]
+40 passed, 3 skipped in 2.45s

@@ -69,8 +69,8 @@ runs give different results than in 0.4.0, because parent selection changed (see
 - **`ScanProblem` (Python) and `scan::Scan` (Rust)** for objectives built from sums of
   `r = weights · row` over a large table: `r`, `r²`, `|r|` and `min(r, 0)²`. The table is read once
   per generation, on all CPU cores with SIMD or on the GPU, and is not copied. CPU results don't
-  depend on the thread count or the SIMD width. On a 1 GB table (Apple M3, 2,000 evaluations) it
-  takes 4.4 s on the CPU and 1.4 s on the GPU, against 6.9 s for pymoo with a Numba kernel.
+  depend on the thread count or the SIMD width. On a 1 GB table (2,000 evaluations) it takes 5.0 s on
+  8 threads of an Intel Xeon, against 8.3 s for pymoo with a Numba kernel, and 1.5 s on an NVIDIA L4.
 - **ZDT1–4 and 6** as built-in problems, and `"dtlz4"` in `create_benchmark_problem`.
 - **`hypervolume`** for any number of objectives and **`igd_plus`**. `archive_hypervolume` and
   `run_until_hv_converged` are no longer limited to 2 objectives.
@@ -81,7 +81,7 @@ runs give different results than in 0.4.0, because parent selection changed (see
 
 - **Large populations.** Non-dominated sorting no longer compares all pairs, and NSGA-III matches
   each solution with nearby reference directions only. Time per generation outside the objective,
-  at population 10,000 on one core of an Apple M3:
+  at population 10,000 on one core of an Apple M3 (median of 3 runs):
 
   | | Before | Now |
   | --- | --- | --- |
@@ -90,23 +90,25 @@ runs give different results than in 0.4.0, because parent selection changed (see
   | NSGA-III, DTLZ2 (3 objectives) | 658 ms | 20 ms |
 
   Problems with constraints gain the most, and small populations gain too: about 2× at 100. This
-  changes no result: a seeded run gives the same solutions as it does with the slow sort.
+  changes no result: a seeded run gives the same solutions as it does with the slow sort. In the full
+  benchmark (Intel Xeon) the same three cases take 19, 22 and 35 ms, against 3,471, 2,237 and 3,374 ms
+  for pymoo.
 
 ### Fixed
 
 - **Every solution competes for parenthood equally often.** Tournaments drew contestants with
   replacement, so by chance about one solution in seven never competed in a generation. They now
   go through shuffled passes over the population, as in the original NSGA-II code. Over 31 seeds,
-  NSGA-II's hypervolume is significantly better on 5 of 40 problems and worse on none. Against
-  pymoo's NSGA-II with the same operators it is now better on 1 and worse on 3 (BNH, TNK and
-  Truss2D, by less than 0.001); it used to be worse on 6.
+  NSGA-II's hypervolume is significantly better on 5 of 40 problems and worse on none. In the full
+  benchmark against pymoo's NSGA-II with the same operators it is better on 1 (ZDT6), worse on 2 (TNK
+  and Truss2D, by less than 0.001) and not significantly different on 37.
 - **NSGA-III spreads its front as published.** It scaled objectives by the current range and always
   favoured the first of equally crowded reference directions. It now uses the paper's intercepts
   and picks at random. Together with the tournament change, over 31 seeds on 21 three-objective
   problems, hypervolume is significantly better on 10 (median on DTLZ5 0.184 → 0.193, C3-DTLZ1
-  0.18 → 0.26) and worse on 1 (WFG1). Against pymoo's NSGA-III with the same operators it is now
-  better on 4, worse on 2 (DTLZ2 by 0.0001, and WFG9) and not significantly different on 15; it
-  used to be worse on 11.
+  0.18 → 0.26) and worse on 1 (WFG1). In the full benchmark against pymoo's NSGA-III with the same
+  operators it is better on 2 (WFG1 and C1-DTLZ1), worse on 2 (DTLZ2 by 0.0001, and WFG9) and not
+  significantly different on 18.
 - **Infeasible solutions are ranked by total violation,** as in the NSGA-II paper. The number of
   violated constraints used to come first. On 25 constrained test problems (31 seeds) neither rule
   was significantly better.
@@ -145,6 +147,9 @@ Python:
 
 ### Performance
 
+- **[Full benchmark](sandbox/benchmarks_suite.md)** against pymoo, pymoors, moors, pygmo, DEAP, platypus
+  and EvoMO: solution quality on 55 problems, optimizer overhead, large populations and large data,
+  including where puggles loses.
 - The optimizers are 2–3% slower with a cheap objective, the cost of closures and of keeping
   returned constraints with each solution: ZDT1 takes 15.6 ms instead of 15.1 ms, and DTLZ2 with 3
   objectives 47.7 ms instead of 46.4 ms (Apple M3).
@@ -208,9 +213,10 @@ solution. These paths read it once per generation for the whole population.
     the GPU map-reduce mode.
 - **`puggles-cuda/`:** an unpublished, standalone CUDA backend (`CudaEvaluator`, Rust-CUDA
   kernels, f64) that implements `BatchEvaluator`.
-- Measured on a 1 GB dataset (Apple M3): the row scan is 9–11x faster than the per-solution
-  path and the GPU ~25x. The GPU loses to the CPU at 1 KB. Results are in
-  `sandbox/benchmarks_datasets.md` and `sandbox/benchmarks_ems.md`.
+- On 1 GB of data the row scan is 1.0–1.9x faster than the per-solution path on 8 threads, and the
+  GPU 2.3x (ambulance stations) to 22x (portfolios). The GPU loses to the CPU at 1 KB. Earlier
+  versions of this file and the README said 9–11x and ~25x: those compared with pymoo, not with
+  puggles' own per-solution path.
 
 ### Docs and tooling
 

@@ -1,8 +1,9 @@
 # puggles
 
 Fast evolutionary optimization for Python — **NSGA-II** and **NSGA-III** for several objectives,
-**CMA-ES** for a single smooth one — with a Rust core. Roughly **7–8× faster than pymoo** and **20–30× faster than DEAP and platypus**.
-With the same operator settings, NSGA-II matches pymoo's solution quality.
+**CMA-ES** for a single smooth one — with a Rust core. NSGA-II and NSGA-III take about **0.2 ms per
+generation** at a population of 100, **13–20× less than pymoo**, with similar solution quality (see
+Benchmarks below).
 
 ```bash
 pip install puggles                  # the optimizers
@@ -71,19 +72,37 @@ raise `ValueError`.
 
 ## Benchmarks
 
-ZDT1, population 100, 10,000 evaluations, Apple M3. IGD lower is better — all libraries converge
-to the same quality, so the difference is pure algorithm overhead.
+Milliseconds per generation spent outside your objective (puggles 0.5.0, Intel Xeon 8481C, median of 11
+runs):
 
-| library | ms / run | IGD |
-| --- | --- | --- |
-| **puggles** | **31.8** | 0.0045 |
-| pymoo | 215.4 | 0.0045 |
-| DEAP | 843.4 | 0.0048 |
-| platypus | 1062.1 | 0.0108 |
+| library | ZDT1, NSGA-II, population 100 | population 1,000 | DTLZ2, NSGA-III, population 100 | population 1,000 |
+| --- | --- | --- | --- | --- |
+| **puggles** | **0.23** | **1.84** | **0.22** | **2.58** |
+| pymoors | 0.48 | 26.5 | 0.60 | 50.2 |
+| pygmo | 0.70 | 31.1 | no NSGA-III | |
+| pymoo | 3.42 | 57.0 | 4.32 | 57.7 |
+| DEAP | 15.1 | 1,106 | 4.96 | 147 |
+| platypus | 21.0 | 1,043 | 42.0 | over 120 s per run |
 
-For 3 or more objectives use `NSGAIII`. On DTLZ2 with 3 objectives (20,000 evaluations, median of
-31 seeds) it reaches a hypervolume of 0.742, against 0.702 for pymoo's NSGA-II and 0.744 for
-pymoo's NSGA-III, in about a sixth of the time. The exact maximum is 0.807.
+This matters when your objective is cheap or your population is large. If one evaluation takes more
+than about a millisecond, the objective decides the run time and puggles and pymoo take about as long.
+
+**Solution quality** is close to pymoo's with the same operators and budget. In 62 comparisons over 31
+seeds (40 problems with NSGA-II, 22 with NSGA-III), puggles' hypervolume is significantly better in 3,
+worse in 4 and not significantly different in 55.
+For 3 or more objectives use `NSGAIII`: on DTLZ2 its median hypervolume is 0.559, against 0.524 for
+`NSGAII` (pymoo: 0.560 and 0.523). These numbers are for 0.5.0, whose fronts on portfolio problems were
+also significantly worse than pymoo's at 3 of 5 data sizes. With the parent choice of 0.6.0 they are at
+none (31 seeds).
+
+**Where others do better:**
+
+- pymoors, with its own operators, beats puggles' NSGA-II on 9 of 26 problems, among them ZDT1–3 and
+  ZDT6. It is worse on 15.
+- On an NVIDIA L4, EvoMO is about twice as fast with 3 objectives and a population of 10,000.
+
+The [full report](https://github.com/Entropy314/puggles/blob/master/sandbox/benchmarks_suite.md)
+has every problem, library and setting.
 
 > **Upgrading from 0.1.0–0.3.0:** the default mutation in those releases could only *decrease* a
 > value, which biased every search with real or integer variables toward the lower bounds. This is
@@ -270,8 +289,9 @@ def sphere(x):                                   # Numba-compilable code only, n
 fast = pg.Problem(4, 2, [pg.Real(0.0, 1.0)] * 4, objective_cfunc=pg.jit(sphere), direction=[-1, -1])
 ```
 
-A 1 GB portfolio problem with 2,000 evaluations takes `ScanProblem` 4.4 s on the CPU and 1.4 s on
-the GPU of an Apple M3; pymoo with a hand-written Numba kernel takes 6.9 s. By default
+A 1 GB portfolio problem with 2,000 evaluations takes `ScanProblem` 5.0 s on 8 threads of an Intel
+Xeon; pymoo with a hand-written Numba kernel takes 8.3 s. On an NVIDIA L4 `ScanProblem` takes 1.5 s.
+At 1 MB a Numba or PyTorch batch objective is faster (0.07 s against 0.10 s). By default
 (`device="auto"`) it starts on the CPU and moves to the GPU when the run is long enough to gain from
 it. The GPU computes in float32 and the moment of the move depends on timing, so choose `"cpu"` or
 `"gpu"` for repeatable runs.

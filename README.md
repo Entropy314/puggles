@@ -297,7 +297,7 @@ let scan = RowScanEvaluator::new(
 let mut ga = NSGAII::new(problem, 100, ExecutionMode::GPU).with_batch_evaluator(scan);
 ```
 
-On a 1 GB dataset this ran 9–11× faster than the per-solution path on 8 cores, and the GPU version ~25× faster; at 1 KB the GPU's dispatch overhead makes it *slower* than the CPU, so use `ExecutionMode::Auto` if the size varies. Methodology and numbers: `sandbox/benchmarks_datasets.md`. For a backend in another crate (e.g. CUDA), implement `BatchEvaluator` yourself — see [`puggles-cuda/`](puggles-cuda/).
+On a 1 GB portfolio problem (2,000 evaluations) the per-solution path takes 25.8 s on 8 threads of an Intel Xeon and `Scan` 5.0 s; on an NVIDIA L4 `Scan` takes 1.5 s. A `RowScanEvaluator` gains less, because your kernel is called row by row: 1.0–1.9× over the per-solution path at 1 GB (single runs). Starting the GPU costs about half a second, so the CPU wins on small data; use `ExecutionMode::Auto` if the size varies. Methodology and numbers: [`sandbox/benchmarks_suite.md`](sandbox/benchmarks_suite.md) and [`sandbox/report_cuda_and_cloud.md`](sandbox/report_cuda_and_cloud.md). For a backend in another crate (e.g. CUDA), implement `BatchEvaluator` yourself — see [`puggles-cuda/`](puggles-cuda/).
 
 ---
 
