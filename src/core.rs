@@ -293,6 +293,41 @@ impl Problem {
         solution
     }
 
+    /// Whether `x` is a solution [`generate_solution`](Self::generate_solution) could return: the
+    /// right length, every value inside its bounds and of its type, or a permutation if the problem
+    /// asks for one.
+    pub fn check_solution(&self, x: &[f64]) -> Result<(), ConfigError> {
+        let n = self.solution_length;
+        if x.len() != n {
+            return Err(ConfigError::new(format!("a solution has {} value(s) instead of {n}", x.len())));
+        }
+        if self.encoding == Encoding::Permutation {
+            let mut seen = vec![false; n];
+            let valid = x.iter().all(|&v| {
+                v.fract() == 0.0 && v >= 0.0 && v < n as f64 && !std::mem::replace(&mut seen[v as usize], true)
+            });
+            return if valid { Ok(()) } else { Err(ConfigError::new(format!("a solution is not a permutation of 0..{n}"))) };
+        }
+        for (i, (&v, kind)) in x.iter().zip(&self.solution_data_types).enumerate() {
+            let (valid, wanted) = match kind {
+                SolutionDataTypes::BitBinary(_) => (v == 0.0 || v == 1.0, "0 or 1".to_string()),
+                SolutionDataTypes::Integer(t) => {
+                    let (low, high) = (t.lower_bound.unwrap_or(i64::MIN), t.upper_bound.unwrap_or(i64::MAX));
+                    let valid = v.fract() == 0.0 && v >= low as f64 && v <= high as f64;
+                    (valid, format!("a whole number from {low} to {high}"))
+                }
+                SolutionDataTypes::Real(t) => {
+                    let (low, high) = (t.lower_bound.unwrap_or(f64::MIN), t.upper_bound.unwrap_or(f64::MAX));
+                    (v >= low && v <= high, format!("from {low} to {high}"))
+                }
+            };
+            if !valid {
+                return Err(ConfigError::new(format!("variable {i} of a solution is {v}; it must be {wanted}")));
+            }
+        }
+        Ok(())
+    }
+
     /// Attach decision-variable constraints `g(x) <= 0` (feasible when `<= 0`). Builder-style.
     ///
     /// Takes functions or closures of one type; box them to mix closures that capture different
@@ -356,6 +391,62 @@ pub(crate) fn first_of_each_genome(pop: &[Solution], order: &[usize]) -> Vec<usi
     order.iter().copied().filter(|&i| seen.insert(GenomeKey(&pop[i].solution))).collect()
 }
 
+/// `size` unevaluated solutions: the `given` ones, then random ones.
+pub(crate) fn initial_population(
+    problem: &Arc<Problem>,
+    size: usize,
+    given: &[Vec<f64>],
+    rng: &mut SmallRng,
+) -> Vec<Solution> {
+    let given = given.iter().map(|x| Solution::unevaluated(Arc::clone(problem), x.clone()));
+    let mut population: Vec<Solution> = given.take(size).collect();
+    population.resize_with(size, || Solution::random(Arc::clone(problem), rng));
+    population
+}
+
+/// Checks solutions a population of `size` is to start with.
+pub(crate) fn check_initial(problem: &Problem, size: usize, given: &[Vec<f64>]) -> Result<(), ConfigError> {
+    if given.len() > size {
+        return Err(ConfigError::new(format!("{} initial solutions don't fit a population of {size}", given.len())));
+    }
+    given.iter().try_for_each(|x| problem.check_solution(x))
+}
+
+/// Keeps children that repeat an existing genome from being evaluated.
+///
+/// Remembers hashes, not genomes: a collision only costs one discarded child.
+pub(crate) struct NewGenomes {
+    seen: std::collections::HashSet<u64>,
+    /// How many more children may be turned away.
+    patience: usize,
+}
+
+impl NewGenomes {
+    /// `children` is the number wanted. After turning away ten times as many, repeats are accepted:
+    /// a small discrete problem can run out of new genomes.
+    pub(crate) fn new(population: &[Solution], children: usize) -> Self {
+        let mut seen = std::collections::HashSet::with_capacity(population.len() + children);
+        seen.extend(population.iter().map(|s| Self::hash(s)));
+        NewGenomes { seen, patience: 10 * children }
+    }
+
+    fn hash(solution: &Solution) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new(); // fixed keys, so seeded runs repeat
+        GenomeKey(&solution.solution).hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Whether to keep this child.
+    pub(crate) fn accept(&mut self, child: &Solution) -> bool {
+        if self.patience == 0 || self.seen.insert(Self::hash(child)) {
+            return true;
+        }
+        self.patience -= 1;
+        false
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Solution {
     pub problem: Arc<Problem>,
@@ -388,8 +479,14 @@ impl Solution {
 
     /// A random, unevaluated solution drawn from `rng`.
     pub fn random(problem: Arc<Problem>, rng: &mut SmallRng) -> Self {
+        let solution = problem.generate_solution(rng);
+        Self::unevaluated(problem, solution)
+    }
+
+    /// The solution with these variables, not yet evaluated.
+    pub(crate) fn unevaluated(problem: Arc<Problem>, solution: Vec<f64>) -> Self {
         Solution {
-            solution: problem.generate_solution(rng),
+            solution,
             problem,
             objective_fitness_values: ObjVec::new(),
             constraint_values: ObjVec::new(),

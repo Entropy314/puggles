@@ -12,14 +12,14 @@
 //! uses NSGA-II's rank and crowding tournament. Over 31 seeds on 21 test problems that was
 //! significantly better on four (DTLZ1, C1-DTLZ1, WFG1, WFG5) and worse on none.
 
-use crate::core::{ConfigError, EvalFn, Problem, Solution};
+use crate::core::{check_initial, initial_population, ConfigError, EvalFn, NewGenomes, Problem, Solution};
 use crate::dominance::{crowding_distance, fast_non_dominated_sort, ParetoDominance};
 use crate::genetic_algorithms_v2::{
     evaluate_routed, store_told, unevaluated_solutions, ExecutionInfo, ExecutionMode, GenerationTimes,
 };
 use crate::genetic_operators::crossover::CrossoverManager;
 use crate::genetic_operators::mutation::MutationManager;
-use crate::genetic_operators::selectors::CrowdingTournamentSelector;
+use crate::genetic_operators::selectors::{crowding_compare, CrowdingTournamentSelector};
 use rand::rngs::SmallRng;
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
@@ -74,6 +74,8 @@ pub struct NSGAIII {
     survivor_ranks: Option<Vec<usize>>,
     normalizer: Normalizer,
     generation_times: GenerationTimes,
+    /// Solutions the starting population begins with.
+    initial: Vec<Vec<f64>>,
     /// Offspring returned by [`ask`](Self::ask) and not yet told.
     offspring: Vec<Solution>,
     /// Optional GPU evaluator. When set and execution_mode == GPU, population evaluation is
@@ -126,6 +128,7 @@ impl NSGAIII {
             survivor_ranks: None,
             normalizer: Normalizer::default(),
             generation_times: GenerationTimes::default(),
+            initial: Vec::new(),
             offspring: Vec::new(),
             #[cfg(feature = "gpu")]
             gpu_evaluator: None,
@@ -166,6 +169,14 @@ impl NSGAIII {
         self.rng = SmallRng::seed_from_u64(seed);
         self.selector = CrowdingTournamentSelector::new(2, Some(seed));
         self
+    }
+
+    /// Start from these solutions; the rest of the starting population is random. Builder method.
+    /// Fails if there are more than the population holds, or if one isn't valid for the problem.
+    pub fn with_initial_solutions(mut self, solutions: Vec<Vec<f64>>) -> Result<Self, ConfigError> {
+        check_initial(&self.problem, self.population_size, &solutions)?;
+        self.initial = solutions;
+        Ok(self)
     }
 
     /// Move the archive out (leaving it empty), e.g. when the optimizer is about to be dropped.
@@ -304,8 +315,7 @@ impl NSGAIII {
     }
 
     fn initialize(&mut self) {
-        self.population =
-            (0..self.population_size).map(|_| Solution::random(Arc::clone(&self.problem), &mut self.rng)).collect();
+        self.population = initial_population(&self.problem, self.population_size, &self.initial, &mut self.rng);
     }
 
     /// Evaluate via the shared routine, so NSGA-III gets the same batch-objective and GPU
@@ -410,10 +420,14 @@ impl NSGAIII {
         let started = Instant::now();
         // Parent selection by rank + crowding tournament (see the module notes).
         self.assign_fitness();
-        let parent_indices = self.selector.select_indices(self.population_size, &self.ranks, &self.crowding);
+        let (ranks, crowding) = (&self.ranks, &self.crowding);
+        let parent_indices = self.selector.select_indices(self.population_size, self.population.len(), |a, b| {
+            crowding_compare(ranks[a], crowding[a], ranks[b], crowding[b])
+        });
         // Index parents directly instead of cloning them all into a scratch Vec.
         let np = parent_indices.len();
         let mut offspring: Vec<Solution> = Vec::with_capacity(max_offspring);
+        let mut fresh = NewGenomes::new(&self.population, max_offspring);
         let mut i = 0;
         while offspring.len() < max_offspring {
             let p1 = &self.population[parent_indices[i % np]];
@@ -422,7 +436,10 @@ impl NSGAIII {
             let (c1, c2) = self.crossover_manager.perform_crossover_pair(p1, p2, &mut self.rng);
             for child in [c1, c2] {
                 if offspring.len() < max_offspring {
-                    offspring.push(self.mutation_manager.mutate_owned(child, &mut self.rng));
+                    let mutated = self.mutation_manager.mutate_owned(child, &mut self.rng);
+                    if fresh.accept(&mutated) {
+                        offspring.push(mutated);
+                    }
                 }
             }
         }

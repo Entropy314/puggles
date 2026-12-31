@@ -2,11 +2,11 @@ use rayon::prelude::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
-use crate::core::{ConfigError, EvalFn, Problem, Solution};
+use crate::core::{check_initial, initial_population, ConfigError, EvalFn, NewGenomes, Problem, Solution};
 use crate::genetic_operators::mutation::MutationManager;
 use crate::genetic_operators::crossover::CrossoverManager;
 use crate::genetic_operators::selectors::CrowdingTournamentSelector;
-use crate::dominance::{ParetoDominance, fast_non_dominated_sort, crowding_distance};
+use crate::dominance::{crowding_distance, fast_non_dominated_sort, Dominance, ParetoDominance};
 use rand::rngs::SmallRng;
 use rand::SeedableRng;
 
@@ -287,6 +287,8 @@ pub struct NSGAII {
     ranks: Vec<usize>,
     crowding_distances: Vec<f64>,
     generation_times: GenerationTimes,
+    /// Solutions the starting population begins with.
+    initial: Vec<Vec<f64>>,
     /// Offspring returned by [`ask`](Self::ask) and not yet told.
     offspring: Vec<Solution>,
     /// Optional GPU evaluator. When set and execution_mode == GPU, population evaluation
@@ -328,6 +330,7 @@ impl NSGAII {
             ranks: Vec::new(),
             crowding_distances: Vec::new(),
             generation_times: GenerationTimes::default(),
+            initial: Vec::new(),
             offspring: Vec::new(),
             #[cfg(feature = "gpu")]
             gpu_evaluator: None,
@@ -343,6 +346,14 @@ impl NSGAII {
         self.rng = SmallRng::seed_from_u64(seed);
         self.selector = CrowdingTournamentSelector::new(2, Some(seed));
         self
+    }
+
+    /// Start from these solutions; the rest of the starting population is random. Builder method.
+    /// Fails if there are more than the population holds, or if one isn't valid for the problem.
+    pub fn with_initial_solutions(mut self, solutions: Vec<Vec<f64>>) -> Result<Self, ConfigError> {
+        check_initial(&self.problem, self.population_size, &solutions)?;
+        self.initial = solutions;
+        Ok(self)
     }
 
     /// Attach a GPU evaluator for use when `execution_mode == GPU`.
@@ -669,15 +680,20 @@ impl NSGAII {
             self.assign_fitness();
         }
 
-        let parent_indices = self.selector.select_indices(
-            self.population_size,
-            &self.ranks,
-            &self.crowding_distances,
-        );
+        // Dominance first, then crowding, as in pymoo. The NSGA-II paper compares front ranks
+        // instead; that gave worse fronts on portfolios and, over 40 test problems, no better ones.
+        let (population, dominance, crowding) = (&self.population, &self.dominance, &self.crowding_distances);
+        let parent_indices = self.selector.select_indices(self.population_size, population.len(), |a, b| {
+            match dominance.compare_solutions(&population[a], &population[b]) {
+                0 => crowding[a] > crowding[b],
+                winner => winner < 0,
+            }
+        });
 
         // Index parents directly instead of cloning them all into a scratch Vec.
         let np = parent_indices.len();
         let mut offspring: Vec<Solution> = Vec::with_capacity(max_offspring);
+        let mut fresh = NewGenomes::new(&self.population, max_offspring);
         let mut i = 0;
         while offspring.len() < max_offspring {
             let p1 = &self.population[parent_indices[i % np]];
@@ -689,7 +705,7 @@ impl NSGAII {
             let (c1, c2) = self.crossover_manager.perform_crossover_pair(p1, p2, &mut self.rng);
             for child in [c1, c2] {
                 let mutated = self.mutation_manager.mutate_owned(child, &mut self.rng);
-                if offspring.len() < max_offspring {
+                if offspring.len() < max_offspring && fresh.accept(&mutated) {
                     offspring.push(mutated);
                 }
             }
@@ -873,8 +889,7 @@ impl NSGAII {
     /// initial population is deterministic under a fixed seed (generation is cheap —
     /// a few hundred random vectors — so parallelizing it wasn't buying anything).
     pub fn initialize(&mut self) {
-        self.population =
-            (0..self.population_size).map(|_| Solution::random(Arc::clone(&self.problem), &mut self.rng)).collect();
+        self.population = initial_population(&self.problem, self.population_size, &self.initial, &mut self.rng);
     }
 
     pub fn evaluate_population(&mut self, population: &mut Vec<Solution>) {
@@ -1370,6 +1385,63 @@ mod tests {
         assert!(info.device.is_none() && info.cpu_threads.is_some());
         assert!(info.note.unwrap().contains("GPU requested"));
         assert_eq!(gpu.gpu_evaluations(), None);
+    }
+
+    #[test]
+    fn children_are_new_until_the_space_runs_out() {
+        use crate::core::GenomeKey;
+        // With two variables SBX often returns the parents unchanged and mutation skips both genes.
+        let real = vec![SolutionDataTypes::Real(Real::new(Some(0.0), Some(1.0))); 2];
+        let p = Problem::new(2, 2, None, None, None, real, |x| vec![x[0], 1.0 - x[0] + x[1]]);
+        let mut ga = NSGAII::new(Arc::new(p), 40, ExecutionMode::Sequential).with_seed(1);
+        while ga.get_nfe() < 2_000 {
+            let known: Vec<Vec<f64>> = ga.population.iter().map(|s| s.solution.clone()).collect();
+            let asked = ga.ask(usize::MAX);
+            let distinct: HashSet<GenomeKey> = known.iter().chain(&asked).map(|x| GenomeKey(x)).collect();
+            assert_eq!(distinct.len(), known.len() + asked.len(), "a child repeats a genome");
+            ga.tell(asked.iter().map(|x| vec![x[0], 1.0 - x[0] + x[1]]).collect()).unwrap();
+        }
+        // Three bits have 8 genomes: the run must still spend its budget.
+        let bits = vec![SolutionDataTypes::BitBinary(BitBinary::new()); 3];
+        let p = Problem::new(3, 1, None, None, None, bits, |x| vec![x.iter().sum()]);
+        let mut ga = NSGAII::new(Arc::new(p), 20, ExecutionMode::Sequential).with_seed(1);
+        ga.run(500);
+        assert_eq!(ga.get_nfe(), 500);
+    }
+
+    #[test]
+    fn initial_solutions_start_the_population() {
+        use crate::nsga3::NSGAIII;
+        let types = vec![
+            SolutionDataTypes::Real(Real::new(Some(0.0), Some(1.0))),
+            SolutionDataTypes::Integer(Integer::new(Some(1), Some(5))),
+            SolutionDataTypes::BitBinary(BitBinary::new()),
+        ];
+        let problem = Arc::new(Problem::new(3, 2, None, None, None, types, |x| vec![x[0], x[1] - x[2]]));
+        let given = vec![vec![0.25, 3.0, 1.0], vec![1.0, 5.0, 0.0]];
+        let make = || NSGAII::new(Arc::clone(&problem), 10, ExecutionMode::Sequential).with_seed(3);
+        let asked = make().with_initial_solutions(given.clone()).unwrap().ask(usize::MAX);
+        assert_eq!((&asked[..2], asked.len()), (&given[..], 10));
+        let n3 = NSGAIII::new(Arc::clone(&problem), 10, 4, ExecutionMode::Sequential);
+        assert_eq!(n3.with_initial_solutions(given.clone()).unwrap().ask(usize::MAX)[..2], given[..]);
+
+        for bad in [
+            vec![0.5, 3.0],           // too short
+            vec![1.5, 3.0, 1.0],      // out of bounds
+            vec![0.5, 2.5, 1.0],      // not whole
+            vec![0.5, 3.0, 0.5],      // not a bit
+            vec![f64::NAN, 3.0, 1.0],
+        ] {
+            assert!(make().with_initial_solutions(vec![bad]).is_err());
+        }
+        assert!(make().with_initial_solutions(vec![given[0].clone(); 11]).is_err(), "more than fit");
+
+        let order = Problem::new(3, 1, None, None, None, problem.solution_data_types.clone(), |x| vec![x[0]])
+            .with_permutation_encoding();
+        assert!(order.check_solution(&[2.0, 0.0, 1.0]).is_ok());
+        for bad in [[0.0, 0.0, 1.0], [1.0, 2.0, 3.0], [0.5, 1.0, 2.0], [-1.0, 0.0, 1.0], [f64::NAN, 0.0, 1.0]] {
+            assert!(order.check_solution(&bad).is_err());
+        }
     }
 
     #[test]

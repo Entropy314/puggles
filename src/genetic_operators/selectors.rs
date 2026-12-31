@@ -2,8 +2,7 @@ use rand::seq::SliceRandom;
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
 
-/// Tournament selector that uses rank and crowding distance (NSGA-II style).
-/// Prefers lower rank; ties broken by higher crowding distance.
+/// Tournament selection of parents. Who wins a tournament is the caller's choice.
 #[derive(Debug)]
 pub struct CrowdingTournamentSelector {
     tournament_size: usize,
@@ -19,22 +18,20 @@ impl CrowdingTournamentSelector {
         CrowdingTournamentSelector { tournament_size, rng }
     }
 
-    /// Select `n` indices from population using rank and crowding distance arrays.
-    /// `ranks[i]` is the non-domination front index (0 = best).
-    /// `crowding[i]` is the crowding distance (higher = more diverse).
+    /// Select `n` winners among the indices `0..size`; `better(a, b)` says whether `a` beats `b`.
     /// Contestants come from shuffled passes over the population, as in the original NSGA-II code:
     /// nobody competes twice before everybody has competed once.
     pub fn select_indices(
         &mut self,
         n: usize,
-        ranks: &[usize],
-        crowding: &[f64],
+        size: usize,
+        better: impl Fn(usize, usize) -> bool,
     ) -> Vec<usize> {
         let mut results = Vec::with_capacity(n);
         let mut order: Vec<usize> = Vec::new();
         let mut draw = || {
             if order.is_empty() {
-                order.extend(0..ranks.len());
+                order.extend(0..size);
                 order.shuffle(&mut self.rng);
             }
             order.pop().expect("the population is not empty")
@@ -43,7 +40,7 @@ impl CrowdingTournamentSelector {
             let mut winner = draw();
             for _ in 1..self.tournament_size {
                 let challenger = draw();
-                if crowding_compare(ranks[challenger], crowding[challenger], ranks[winner], crowding[winner]) {
+                if better(challenger, winner) {
                     winner = challenger;
                 }
             }
@@ -71,7 +68,7 @@ mod tests {
         let crowding = vec![f64::INFINITY, 0.5, f64::INFINITY, 0.3, 0.1];
 
         let mut selector = CrowdingTournamentSelector::new(2, Some(42));
-        let selected = selector.select_indices(3, &ranks, &crowding);
+        let selected = selector.select_indices(3, 5, |a, b| crowding_compare(ranks[a], crowding[a], ranks[b], crowding[b]));
 
         assert_eq!(selected.len(), 3);
         // All selected indices should be valid
@@ -82,11 +79,10 @@ mod tests {
 
     #[test]
     fn everybody_competes_equally_often() {
-        // With all-different crowding, N binary tournaments over two passes: the best wins both of
+        // N binary tournaments over two passes where the higher index wins: the best wins both of
         // its tournaments and the worst none, whatever the seed.
-        let crowding: Vec<f64> = (0..50).map(f64::from).collect();
         for seed in 0..200 {
-            let picked = CrowdingTournamentSelector::new(2, Some(seed)).select_indices(50, &[0; 50], &crowding);
+            let picked = CrowdingTournamentSelector::new(2, Some(seed)).select_indices(50, 50, |a, b| a > b);
             assert_eq!(picked.iter().filter(|&&i| i == 49).count(), 2);
             assert!(!picked.contains(&0));
         }

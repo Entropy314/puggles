@@ -4,6 +4,7 @@
 
 pub mod genetic_algorithms_v2;
 pub mod nsga3;
+pub mod cma_es;
 
 pub mod benchmark_objective_functions;
 pub mod gatypes;
