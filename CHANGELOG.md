@@ -109,7 +109,9 @@ Python:
   returned constraints with each solution: ZDT1 takes 15.6 ms instead of 15.1 ms, and DTLZ2 with 3
   objectives 47.7 ms instead of 46.4 ms (Apple M3).
 
-## 0.4.0 — unreleased
+## 0.4.0 — not published separately
+
+All of this ships in 0.5.0.
 
 The large-data and GPU paths below were described in the repository as part of 0.3.0, but that
 release was published before they were written.
