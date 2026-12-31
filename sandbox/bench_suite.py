@@ -56,13 +56,9 @@ NOTES = {
                "Infeasible solutions are dropped (their default), which stops with an error if the first population has "
                "no feasible one. Keeping them is no alternative, because survival then ignores constraints. So pymoors is "
                "absent from problems where random points are rarely or never feasible.",
-    "puggles": "puggles' NSGA-III picks parents by rank and crowding, as NSGA-II does. The paper and pymoo "
+    "puggles": "puggles' NSGA-III picks parents by rank and crowding. The paper and pymoo "
                "pick them at random. In a separate test (31 seeds, 21 problems) this was significantly better "
                "on DTLZ1, C1-DTLZ1, WFG1 and WFG5 and worse on none.",
-    "pymoo": "pymoo's NSGA-II differs from puggles in two places. Its tournament compares dominance before crowding, "
-             "where puggles compares front rank, as in the paper. It also replaces duplicate children, which helps on "
-             "problems with two or three variables (BNH, TNK, Truss2D). With both set the same, the two libraries "
-             "were level on those three, and with only the tournament the same they were level on 36 of 40 (31 seeds).",
     "deap": "DEAP's NSGA-II and NSGA-III have no constraint handling, so DEAP is absent from constrained problems.",
     "pygmo": "pygmo's NSGA-II does not accept constraints, it has no NSGA-III, and PyPI has it for Linux only. "
              "Its crossover probability must be below 1, so it is 0.999.",

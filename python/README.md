@@ -1,7 +1,7 @@
 # puggles
 
-Fast multi-objective evolutionary optimization for Python — **NSGA-II** and **NSGA-III**, with a
-Rust core. Roughly **7–8× faster than pymoo** and **20–30× faster than DEAP and platypus**.
+Fast evolutionary optimization for Python — **NSGA-II** and **NSGA-III** for several objectives,
+**CMA-ES** for a single smooth one — with a Rust core. Roughly **7–8× faster than pymoo** and **20–30× faster than DEAP and platypus**.
 With the same operator settings, NSGA-II matches pymoo's solution quality.
 
 ```bash
@@ -35,9 +35,39 @@ problem = pg.Problem(
 ga = pg.NSGAII(problem, population_size=100, seed=42)
 ga.run(10_000)                   # budget in objective-function evaluations
 
-for s in ga.get_archive():       # the Pareto front
-    print(s.variables, s.objectives)
+front = ga.front()               # the Pareto front as NumPy arrays, one row per solution
+print(front.X, front.F)          # variables, objectives (and front.G: constraint values)
 ```
+
+`ga.get_archive()` returns the same solutions as a list of objects and doesn't need NumPy.
+
+## Coming from pymoo
+
+A pymoo problem runs as it is:
+
+```python
+import puggles as pg
+from pymoo.problems import get_problem
+
+ga = pg.NSGAII(pg.from_pymoo(get_problem("bnh")), population_size=100, seed=1)
+ga.run(10_000)
+front = ga.front()               # .X, .F and .G, as in pymoo's result
+```
+
+| pymoo | puggles |
+| --- | --- |
+| `NSGA2(pop_size=100)` | `pg.NSGAII(problem, population_size=100)` |
+| `NSGA3(ref_dirs)` | `pg.NSGAIII(problem, divisions=12)` |
+| `CMAES()` | `pg.CMAES(problem)` |
+| `minimize(problem, algorithm, ("n_eval", 10_000), seed=1)` | `ga.run(10_000)`, with `seed=1` on the optimizer |
+| `res.X`, `res.F`, `res.G` | `ga.front().X`, `.F`, `.G` |
+| `sampling=X0` | `initial=X0` |
+| `algorithm.ask()`, `.tell()` | `ga.ask()`, `ga.tell(F)` |
+
+Your objective still runs in Python, one whole population per call. Problems with inequality
+constraints and real, integer or binary variables work. Pass `permutation=True` for problems that
+pymoo solves with permutation operators. Equality constraints and mixed variables given by `vars`
+raise `ValueError`.
 
 ## Benchmarks
 
@@ -66,6 +96,9 @@ pymoo's NSGA-III, in about a sixth of the time. The exact maximum is 0.807.
 ## Features
 
 - **NSGA-II** and **NSGA-III** (reference-point based; prefer it for 3+ objectives)
+- **CMA-ES** for one smooth objective ([see below](#one-smooth-objective))
+- **Start from solutions you have** — `initial=X0` on every optimizer, such as the front of an
+  earlier run; the rest of the starting population is random
 - **Real, Integer, and Binary** decision variables, mixable in one problem
 - **Constraints** — return them after the objectives, `g(x) <= 0`, and pass
   `number_of_constraints=`. This works with every kind of objective. Bounds on objective values
@@ -150,7 +183,7 @@ b = pg.NSGAII(problem, seed=42); b.run(10_000)
 # a and b produce identical fronts, down to the last bit
 ```
 
-Seeding applies to `NSGAIII` too. Use it with `execution_mode="sequential"`: multithreaded runs
+Seeding applies to `NSGAIII` and `CMAES` too. Use it with `execution_mode="sequential"`: multithreaded runs
 interleave evaluations non-deterministically, so they are not reproducible even when seeded.
 
 ## Many objectives
@@ -159,6 +192,23 @@ interleave evaluations non-deterministically, so they are not reproducible even 
 ga = pg.NSGAIII(problem, divisions=12, seed=42)   # population derived from the reference points
 ga.run(20_000)
 ```
+
+## One smooth objective
+
+```python
+import puggles as pg
+
+rosenbrock = lambda X: (100 * (X[:, 1:] - X[:, :-1]**2)**2 + (1 - X[:, :-1])**2).sum(axis=1, keepdims=True)
+problem = pg.Problem(10, 1, [pg.Real(-5.0, 5.0)] * 10, batch_objective_function=rosenbrock, batch_numpy=True)
+es = pg.CMAES(problem, seed=1)
+es.run(20_000)
+print(es.front().X[0], es.front().F[0])      # the best solution
+```
+
+CMA-ES learns how the variables interact, so on smooth problems it is far more precise than a
+genetic algorithm: with 10 variables and 10,000 evaluations it reaches an error of 1e-18 here, and
+`NSGAII` 5 (medians of 15 seeds). With many local optima, or with integer, binary or permutation
+variables, use `NSGAII`, which also takes a single objective.
 
 ## Dashboard (optional add-on)
 
@@ -243,7 +293,8 @@ search, not evolution.
 
 ## Status
 
-The NSGA-II and NSGA-III cores across all three encodings are well tested and benchmarked. The GPU evaluator is
+The NSGA-II and NSGA-III cores across all three encodings are well tested and benchmarked. CMA-ES is
+new in 0.6; it needs about as many evaluations as the `cma` package on the functions we compared. The GPU evaluator is
 experimental and untested in CI.
 
 ## Links

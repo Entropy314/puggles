@@ -1,6 +1,6 @@
 # puggles — User Guide
 
-puggles is a Rust implementation of NSGA-II (Non-dominated Sorting Genetic Algorithm II) and NSGA-III (its reference-point successor for many objectives). It handles single- and multi-objective optimization over continuous, integer, and binary decision variables, with constraint handling, parallel evaluation (Rayon), seeded reproducible runs, and optional GPU acceleration and browser visualization.
+puggles is a Rust implementation of NSGA-II (Non-dominated Sorting Genetic Algorithm II), NSGA-III (its reference-point successor for many objectives) and CMA-ES (for one smooth objective). It handles single- and multi-objective optimization over continuous, integer, and binary decision variables, with constraint handling, parallel evaluation (Rayon), seeded reproducible runs, and optional GPU acceleration and browser visualization.
 
 > This guide covers the Rust library. For Python, `pip install puggles` (source in `python/`); the live dashboard is a separate, optional wheel, `pip install "puggles[dashboard]"` (source in `python-dashboard/`). To build them from a checkout: `maturin develop --release -m python/Cargo.toml` and, for the dashboard, `maturin develop --release -m python-dashboard/Cargo.toml`.
 
@@ -26,6 +26,8 @@ puggles is a Rust implementation of NSGA-II (Non-dominated Sorting Genetic Algor
    - [Checkpoint & resume](#12-checkpoint--resume)
    - [Reproducibility & metrics](#13-reproducibility--metrics)
    - [Ask and tell](#14-ask-and-tell)
+   - [CMA-ES for one smooth objective](#15-cma-es-for-one-smooth-objective)
+   - [Starting from known solutions](#16-starting-from-known-solutions)
 5. [Execution Modes](#execution-modes)
 6. [GPU Acceleration](#gpu-acceleration) (including [large datasets: map-reduce evaluation](#large-datasets-map-reduce-evaluation))
 7. [Visualization & Dashboard](#visualization--dashboard)
@@ -124,7 +126,7 @@ An objective is any `Fn(&Vec<f64>) -> Vec<f64> + Send + Sync + 'static`: a funct
 
 ### 1. Single-Objective Minimization
 
-Minimize the 5-variable sphere `f(x) = Σ xᵢ²` over `[-5, 5]⁵` — see the [Quickstart](#quickstart). The archive holds the non-dominated set; for a single objective that is the single best solution.
+Minimize the 5-variable sphere `f(x) = Σ xᵢ²` over `[-5, 5]⁵` — see the [Quickstart](#quickstart). The archive holds the non-dominated set; for a single objective that is the single best solution. If the objective is smooth and every variable is `Real`, [CMA-ES](#15-cma-es-for-one-smooth-objective) is far more precise.
 
 ### 2. Multi-Objective Pareto Optimization
 
@@ -524,6 +526,49 @@ while ga.get_nfe() < 10_000 {
 
 ---
 
+### 15. CMA-ES for One Smooth Objective
+
+[`CmaEs`](src/cma_es.rs) draws each generation from a normal distribution and learns from the results where to move it, how to stretch it and how to rotate it:
+
+```rust
+use puggles::cma_es::CmaEs;
+
+let mut es = CmaEs::try_new(Arc::new(problem), ExecutionMode::Sequential)?.with_seed(1);
+es.run(10_000);
+let best = &es.get_archive()[0];
+```
+
+Which optimizer to use, by the median error over 15 seeds with 10 variables and 10,000 evaluations:
+
+| Problem | `CmaEs` | `NSGAII` |
+|---|---|---|
+| Ellipsoid, badly scaled | 1e-16 | 1.2 |
+| The same, rotated, so that all variables interact | 1e-16 | 3,000 |
+| Rosenbrock's curved valley | 1e-18 | 5.1 |
+| Rastrigin, with many local optima | 8.0 | 0.02 |
+
+- It takes one objective and only `Real` variables; anything else is a `ConfigError`.
+- `with_sigma(s)` sets the first step size as a fraction of each variable's range (default 0.3).
+- `with_population_size(n)` changes the default of `4 + 3 ln(variables)` solutions per generation. That is few, so set it to a multiple of your CPU cores when the objective is slow.
+- When the search stalls it starts again elsewhere with twice the population; `restarts()` counts how often.
+- Constraints work as for the genetic algorithms: feasible solutions come first, then the smallest total violation.
+- `run_with`, `ask`, `tell`, `with_batch_evaluator` and the execution modes work as on `NSGAII`. The archive holds the best feasible solution only.
+
+---
+
+### 16. Starting from Known Solutions
+
+`with_initial_solutions` puts solutions you already have into the starting population, for example the front of a run on a similar problem:
+
+```rust
+let start: Vec<Vec<f64>> = earlier.get_archive().iter().take(20).map(|s| s.solution.clone()).collect();
+let mut ga = NSGAII::new(Arc::new(problem), 100, ExecutionMode::Sequential).with_initial_solutions(start)?;
+```
+
+The rest of the population is random, so give only some of it if you want the search to look elsewhere too. More solutions than the population holds, or one that isn't valid for the problem, is a `ConfigError`. `CmaEs` evaluates them first and starts at the best one; pair that with a small `with_sigma`, such as 0.05, to search nearby.
+
+---
+
 ## Execution Modes
 
 `ExecutionMode` controls how population evaluation is parallelized:
@@ -769,7 +814,7 @@ let fronts: Vec<Vec<usize>> = fast_non_dominated_sort(&population, &ParetoDomina
 let cd: Vec<f64> = crowding_distance(&population, &fronts[0]);
 ```
 
-`compare_solutions` returns `-1` if the first solution dominates, `1` if the second does, `0` if non-dominated. A solution with a NaN objective loses to every solution without one. Constraint violations are compared first (feasible beats infeasible; then the smaller total violation wins). `NSGAII` uses `ParetoDominance` for environmental selection and a `CrowdingTournamentSelector` (rank, then crowding distance) for parent selection.
+`compare_solutions` returns `-1` if the first solution dominates, `1` if the second does, `0` if non-dominated. A solution with a NaN objective loses to every solution without one. Constraint violations are compared first (feasible beats infeasible; then the smaller total violation wins). `NSGAII` uses `ParetoDominance` for environmental selection and a `CrowdingTournamentSelector` for parent selection, in which the dominating solution wins and crowding distance decides between solutions that don't dominate each other. `NSGAIII` compares front ranks before crowding distance.
 
 ---
 
@@ -818,6 +863,7 @@ Construct with `Problem::new(...)` (panics on invalid config), `Problem::try_new
 | `iterate()` | `()` | One full generation |
 | `iterate_n(n)` | `()` | One generation producing at most `n` offspring |
 | `with_seed(seed)` | `Self` | Seed all randomness for a reproducible run; builder-style |
+| `with_initial_solutions(solutions)` | `Result<Self, ConfigError>` | Start from solutions you have ([§16](#16-starting-from-known-solutions)) |
 | `run(max_nfe)` | `()` | Run to the NFE budget (auto-initializes) |
 | `run_with(max_nfe, \|ga\| -> bool)` | `()` | `run`, calling the closure after each generation; `false` stops |
 | `run_timed(max_nfe, Duration)` | `()` | Stop at the NFE budget or time limit, whichever first |
@@ -841,7 +887,11 @@ Public fields worth knowing: `population: Vec<Solution>`, `archive: Vec<Solution
 
 ### `NSGAIII`
 
-`NSGAIII::new(problem: Arc<Problem>, population_size: usize /* 0 = derived */, divisions: usize, execution_mode: ExecutionMode)`. Methods: `with_seed`, `run`, `run_with`, `ask`, `tell`, `get_archive`, `take_archive`, `get_nfe`, `reference_points`, `focus_on`, `clear_focus`, `execution_info`, `effective_mode`, `gpu_evaluations`, `with_gpu_evaluator` (feature `gpu`), `last_generation_times`; public fields `crossover_manager` and `mutation_manager` — see [§9](#9-many-objectives-with-nsga-iii).
+`NSGAIII::new(problem: Arc<Problem>, population_size: usize /* 0 = derived */, divisions: usize, execution_mode: ExecutionMode)`. Methods: `with_seed`, `with_initial_solutions`, `run`, `run_with`, `ask`, `tell`, `get_archive`, `take_archive`, `get_nfe`, `reference_points`, `focus_on`, `clear_focus`, `execution_info`, `effective_mode`, `gpu_evaluations`, `with_gpu_evaluator` (feature `gpu`), `last_generation_times`; public fields `crossover_manager` and `mutation_manager` — see [§9](#9-many-objectives-with-nsga-iii).
+
+### `CmaEs`
+
+`CmaEs::try_new(problem: Arc<Problem>, execution_mode: ExecutionMode) -> Result<CmaEs, ConfigError>`. Methods: `with_seed`, `with_sigma`, `with_population_size`, `with_initial_solutions`, `with_batch_evaluator`, `run`, `run_with`, `ask`, `tell`, `get_archive`, `population`, `get_nfe`, `restarts`, `execution_info`, `gpu_evaluations`, `last_generation_times` — see [§15](#15-cma-es-for-one-smooth-objective).
 
 ---
 

@@ -1,6 +1,6 @@
 # puggles
 
-A multi-objective evolutionary optimization library written in Rust. Implements **NSGA-II** and the reference-point **NSGA-III** (for 3+ objectives) for single- and multi-objective problems over continuous, integer, binary and permutation decision variables, with constraint handling, parallel (Rayon) evaluation, an island model, checkpoints, seeded reproducible runs, and optional GPU acceleration and browser plots.
+A multi-objective evolutionary optimization library written in Rust. Implements **NSGA-II** and the reference-point **NSGA-III** (for 3+ objectives) for single- and multi-objective problems over continuous, integer, binary and permutation decision variables, and **CMA-ES** for smooth single-objective problems, with constraint handling, parallel (Rayon) evaluation, an island model, checkpoints, seeded reproducible runs, and optional GPU acceleration and browser plots.
 
 > **Python:** `pip install puggles` ([PyPI](https://pypi.org/project/puggles/), source in `python/`). The live dashboard is an optional add-on: `pip install "puggles[dashboard]"` (source in `python-dashboard/`).
 >
@@ -16,15 +16,15 @@ A multi-objective evolutionary optimization library written in Rust. Implements 
 
 ```toml
 [dependencies]
-puggles = "0.5"
+puggles = "0.6"
 # Optional features, all off by default:
-# puggles = { version = "0.5", features = ["plot"] }  # browser plots and a live dashboard (adds serde_json)
-# puggles = { version = "0.5", features = ["gpu"] }   # GPU evaluation via wgpu
+# puggles = { version = "0.6", features = ["plot"] }  # browser plots and a live dashboard (adds serde_json)
+# puggles = { version = "0.6", features = ["gpu"] }   # GPU evaluation via wgpu
 ```
 
 | Feature | Adds | Dependencies |
 | --- | --- | --- |
-| *(none)* | NSGA-II, NSGA-III, all encodings (incl. permutations), constraints, Rayon parallelism, island model, checkpoints, metrics | `rand`, `rayon`, `serde`, `smallvec` |
+| *(none)* | NSGA-II, NSGA-III, CMA-ES, all encodings (incl. permutations), constraints, Rayon parallelism, island model, checkpoints, metrics | `rand`, `rayon`, `serde`, `smallvec` |
 | `plot` | `puggles::plot`: ggplot-style figures, run recording, a live browser dashboard | + `serde_json` |
 | `gpu` | `puggles::gpu_evaluator`: objectives in a WGSL compute shader | + `wgpu`, `pollster` |
 
@@ -170,9 +170,36 @@ let front = ga.get_archive();
 
 ---
 
+## One smooth objective: CMA-ES
+
+For a single objective over `Real` variables, CMA-ES learns how the variables interact and converges far more precisely than a genetic algorithm:
+
+```rust
+use puggles::cma_es::CmaEs;
+
+let mut es = CmaEs::try_new(Arc::clone(&problem), ExecutionMode::MultiThreaded)?.with_seed(42);
+es.run(10_000);
+let best = &es.get_archive()[0];   // the best feasible solution; empty if there is none
+```
+
+With many local optima, or with integer, binary or permutation variables, use `NSGAII`, which also takes a single objective. CMA-ES suits up to a few hundred variables.
+
+---
+
+## Start from known solutions
+
+`with_initial_solutions` puts your own solutions, such as an earlier front, into the starting population. The rest is random:
+
+```rust
+let mut ga = NSGAII::new(problem, 100, ExecutionMode::MultiThreaded)
+    .with_initial_solutions(vec![vec![0.2, 0.8], vec![0.5, 0.5]])?;   // an error if one isn't valid
+```
+
+---
+
 ## Reproducible runs
 
-`with_seed(seed)` (on both optimizers) seeds the initial population, crossover, mutation and selection, so a run repeats exactly — pair it with `ExecutionMode::Sequential`, since multithreaded evaluation interleaves non-deterministically. To pause and resume a run, see [Checkpoint & resume](#checkpoint--resume).
+`with_seed(seed)` (on every optimizer) seeds the initial population, crossover, mutation and selection, so a run repeats exactly — pair it with `ExecutionMode::Sequential`, since multithreaded evaluation interleaves non-deterministically. To pause and resume a run, see [Checkpoint & resume](#checkpoint--resume).
 
 ---
 
@@ -188,7 +215,7 @@ while ga.get_nfe() < 10_000 {
 }
 ```
 
-Both optimizers have it. See [`NSGAII::ask`](src/genetic_algorithms_v2.rs).
+Every optimizer has it. See [`NSGAII::ask`](src/genetic_algorithms_v2.rs).
 
 ---
 

@@ -4,6 +4,46 @@ One version number covers the Rust crate (`puggles` on crates.io) and the Python
 (`puggles` and, from 0.3.0, `puggles-dashboard` on PyPI). `scripts/check_versions.py` keeps
 them in step.
 
+## 0.6.0 — unreleased
+
+Easier to switch to, and better at two things: portfolios, and smooth problems with one objective.
+
+Seeded runs give different results than in 0.5.0, because NSGA-II picks parents differently and both
+genetic algorithms replace repeated children.
+
+### Added
+
+- **pymoo problems run as they are (Python).** `pg.from_pymoo(problem)` takes a pymoo problem with
+  bounds and inequality constraints, vectorized or elementwise, with real, integer or binary
+  variables. Equality constraints and mixed variables given by `vars` raise `ValueError`.
+- **CMA-ES**, for one objective over real variables: `CMAES` in Python, `cma_es::CmaEs` in Rust. On
+  smooth problems it is far more precise than NSGA-II. With 10 variables and 10,000 evaluations
+  (median of 15 seeds) it solves a rotated, badly scaled ellipsoid to an error of 1e-16, where
+  NSGA-II is still at 3,000. With many local optima it is the other way round: on Rastrigin
+  NSGA-II reaches 0.02 and CMA-ES 8. It supports constraints, batch, Numba, GPU and `ScanProblem`
+  objectives, ask and tell, callbacks and the dashboard, and restarts when it stalls.
+- **Start from solutions you have**, on every optimizer: `initial=X` in Python,
+  `with_initial_solutions` in Rust. The rest of the starting population is random.
+- **Fronts as arrays (Python).** `ga.front()` has `.X`, `.F` and `.G`, as pymoo's results do.
+- `Problem::check_solution` (Rust) says whether a solution is valid for the problem.
+
+### Changed
+
+- **NSGA-II finds better portfolios.** Its tournaments now compare dominance before crowding, as
+  pymoo does, instead of front rank. On portfolios of 20 assets with 1 KB to 1 GB of returns (31
+  seeds), hypervolume rises at all five sizes and significantly at four, for example from 0.656 to
+  0.698 at 1 KB. It was significantly behind pymoo at three sizes and now is at none. On 40 test
+  problems, together with the next change, it is significantly better on 3 (TNK, Truss2D, BNH) and
+  worse on 2 (ZDT1 by 0.0002 and ZDT6 by 0.002).
+- **Children that repeat an existing solution are replaced** in NSGA-II and NSGA-III. This helps on
+  problems with few variables. On the engineering problems RE31 to RE37 (31 seeds), NSGA-III is
+  significantly better on 2 and worse on none.
+
+### Breaking changes
+
+- Rust: `CrowdingTournamentSelector::select_indices(n, size, better)` takes a function that says
+  which of two contestants wins, instead of ranks and crowding distances.
+
 ## 0.5.0 — unreleased
 
 Objectives can be closures, constraints can be returned with the objectives, you can evaluate

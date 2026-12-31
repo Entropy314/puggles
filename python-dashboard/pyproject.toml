@@ -4,14 +4,14 @@ build-backend = "maturin"
 
 [project]
 name = "puggles-dashboard"
-version = "0.5.0"
+version = "0.6.0"
 description = "Live browser dashboard, run replay and comparison for puggles (NSGA-II / NSGA-III) — the optional visual add-on"
 readme = "README.md"
 license = { text = "MIT OR Apache-2.0" }
 authors = [{ name = "Entropy314" }]
 requires-python = ">=3.9"
 # Same release as the core: the two wheels talk through a versioned native interface.
-dependencies = ["puggles==0.5.0"]
+dependencies = ["puggles==0.6.0"]
 keywords = ["genetic-algorithm", "optimization", "nsga2", "nsga3", "multi-objective", "pareto", "dashboard", "visualization"]
 classifiers = [
     "Development Status :: 4 - Beta",

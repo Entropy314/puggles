@@ -505,7 +505,7 @@ impl CmaEs {
             let scaled = self.generation[order[0]].solution.iter().zip(&self.problem.solution_data_types);
             let mean = scaled.map(|(x, kind)| {
                 let (low, high) = bounds(kind);
-                if high > low { unfold((x - low) / (high - low)) } else { 0.5 }
+                unfold((x - low) / (high - low))
             });
             self.distribution = Distribution::new(mean.collect(), self.sigma);
         } else {
