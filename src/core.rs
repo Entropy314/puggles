@@ -387,7 +387,7 @@ impl std::hash::Hash for GenomeKey<'_> {
 
 /// Indices (in order) whose genomes haven't appeared earlier in `order`.
 pub(crate) fn first_of_each_genome(pop: &[Solution], order: &[usize]) -> Vec<usize> {
-    let mut seen = std::collections::HashSet::with_capacity(order.len());
+    let mut seen = GenomeSet::with_capacity_and_hasher(order.len(), Default::default());
     order.iter().copied().filter(|&i| seen.insert(GenomeKey(&pop[i].solution))).collect()
 }
 
@@ -412,11 +412,35 @@ pub(crate) fn check_initial(problem: &Problem, size: usize, given: &[Vec<f64>]) 
     given.iter().try_for_each(|x| problem.check_solution(x))
 }
 
+/// Hashes genomes several times faster than the standard hasher, which guards against hostile keys.
+/// It has no random state, so seeded runs repeat.
+#[derive(Default)]
+struct GenomeHasher(u64);
+
+impl std::hash::Hasher for GenomeHasher {
+    fn write_u64(&mut self, gene: u64) {
+        self.0 = (self.0.rotate_left(26) ^ gene).wrapping_mul(0xf135_7aea_2e62_a9c5);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|&b| self.write_u64(b.into()));
+    }
+    fn finish(&self) -> u64 {
+        // Multiplying leaves the low bits weak, and those pick the slot in the table.
+        let mixed = (self.0 ^ (self.0 >> 32)).wrapping_mul(0xf135_7aea_2e62_a9c5);
+        mixed ^ (mixed >> 32)
+    }
+}
+
+type GenomeSet<K> = std::collections::HashSet<K, std::hash::BuildHasherDefault<GenomeHasher>>;
+
 /// Keeps children that repeat an existing genome from being evaluated.
 ///
 /// Remembers hashes, not genomes: a collision only costs one discarded child.
 pub(crate) struct NewGenomes {
-    seen: std::collections::HashSet<u64>,
+    seen: GenomeSet<u64>,
     /// How many more children may be turned away.
     patience: usize,
 }
@@ -425,14 +449,14 @@ impl NewGenomes {
     /// `children` is the number wanted. After turning away ten times as many, repeats are accepted:
     /// a small discrete problem can run out of new genomes.
     pub(crate) fn new(population: &[Solution], children: usize) -> Self {
-        let mut seen = std::collections::HashSet::with_capacity(population.len() + children);
+        let mut seen = GenomeSet::with_capacity_and_hasher(population.len() + children, Default::default());
         seen.extend(population.iter().map(Self::hash));
         NewGenomes { seen, patience: 10 * children }
     }
 
     fn hash(solution: &Solution) -> u64 {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let mut hasher = DefaultHasher::new(); // fixed keys, so seeded runs repeat
+        use std::hash::{Hash, Hasher};
+        let mut hasher = GenomeHasher::default();
         GenomeKey(&solution.solution).hash(&mut hasher);
         hasher.finish()
     }
@@ -643,6 +667,34 @@ mod tests {
     use super::*;
     use crate::gatypes::{BitBinary, Integer, Real};
     use crate::benchmark_objective_functions::parabloid_5_loc;
+
+    #[test]
+    fn genome_hashes_tell_similar_genomes_apart() {
+        let distinct = |genomes: &[Vec<f64>]| {
+            let hash = |x: &Vec<f64>| std::hash::BuildHasher::hash_one(
+                &std::hash::BuildHasherDefault::<GenomeHasher>::default(), GenomeKey(x));
+            let hashes: Vec<u64> = genomes.iter().map(hash).collect();
+            let all: std::collections::HashSet<u64> = hashes.iter().copied().collect();
+            // A table of twice this size picks its slots from the low bits.
+            let mask = (2 * genomes.len()).next_power_of_two() as u64 - 1;
+            let slots: std::collections::HashSet<u64> = hashes.iter().map(|h| h & mask).collect();
+            assert_eq!(all.len(), genomes.len(), "two genomes share a hash");
+            // Random hashes fill 63 to 79% as many slots as there are genomes.
+            assert!(slots.len() * 100 > genomes.len() * 60, "{} slots for {}", slots.len(), genomes.len());
+        };
+        distinct(&(0..1 << 16).map(|i| (0..16).map(|b| f64::from(i >> b & 1)).collect()).collect::<Vec<_>>());
+        distinct(&(0..40_000).map(|i| vec![f64::from(i % 200), f64::from(i / 200) * 0.25]).collect::<Vec<_>>());
+        let mut orders = vec![vec![]];
+        for item in 0..8 {
+            orders = orders.iter().flat_map(|o: &Vec<f64>| (0..=o.len()).map(move |at| {
+                let mut longer = o.clone();
+                longer.insert(at, f64::from(item));
+                longer
+            })).collect();
+        }
+        assert_eq!(orders.len(), 40_320);
+        distinct(&orders);
+    }
 
     #[test]
     fn test_bit_binary() {
